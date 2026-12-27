@@ -19,6 +19,18 @@ Josué ese mismo día.
 - **Método sección por sección** (desde la 0.3.1): se construye una
   sección, Josué la prueba en su WiFi y, si pasa, se agrega la
   siguiente. Dashboard en tarjetas identificables aprobado.
+- **0.3.4 fibra exacta con evidencia de consola:** no hay API; el
+  panel es un marco con iframe, las etiquetas las pinta
+  `translate.js`/`web-spa.json`, la sesión se revisa con
+  `check_expire.cgi` y los valores viven en variables JS. Josué leyó
+  en DevTools el objeto real `gpon_status` y el parser ahora usa sus
+  campos exactos: `RXPower`/`TXPower` en centésimas de µW a dBm,
+  `TransceiverTemperature`/256, `BiasCurrent`×2 µA,
+  `SupplyVottage`×100 µV, umbrales en dBm, `Status` y errores
+  FEC/HEC de `stats`. `rxsignal`/`txsignal` son longitudes de onda
+  (1490/1310 nm), no potencias. Conversiones verificadas contra la
+  tabla renderizada. Detalle y método para futuras secciones en
+  `documentacion/version-0-3-4-fibra-consola.md`.
 - **0.3.3 variables JS:** el HTML crudo del panel no trae las
   etiquetas en español (las pinta `translate.js`); los valores viven
   en variables JS. El parser ahora lee `gpon_status`/`rxsignal`/
@@ -48,7 +60,8 @@ Josué ese mismo día.
   reinicio no se probó contra el módem real desde el entorno de
   construcción; la prueba es de Josué en su teléfono.
 
-Detalle en `documentacion/version-0-3-3-variables-js.md`,
+Detalle en `documentacion/version-0-3-4-fibra-consola.md`,
+`documentacion/version-0-3-3-variables-js.md`,
 `documentacion/version-0-3-2-sesion.md`,
 `documentacion/version-0-3-1-fibra.md`,
 `documentacion/version-0-3-0.md`,

@@ -25,7 +25,10 @@ data class Salud(
     val umbralInferiorDbm: Double? = null,
     val umbralSuperiorDbm: Double? = null,
     val corrienteLaserUa: String? = null,
-    val voltajeOpticoUv: String? = null
+    val voltajeOpticoUv: String? = null,
+    // 0.3.4: campos exactos de gpon_status (evidencia de consola)
+    val estadoOptico: String? = null,
+    val erroresOpticos: String? = null
 ) {
     /** Semáforo según los umbrales que reporta el propio módem. */
     fun semaforo(): String {

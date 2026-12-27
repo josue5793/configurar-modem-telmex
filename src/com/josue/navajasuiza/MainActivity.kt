@@ -609,8 +609,10 @@ class MainActivity : Activity() {
                 titulo(s.temperaturaOptica ?: "sin dato", 22f)))))
         raiz.addView(tarjeta(listOf(
             texto("Detalle del módulo óptico", acento),
+            texto("Estado óptico: " + (s.estadoOptico ?: "sin dato"), suave, 14f),
             texto("Corriente del láser: " + (s.corrienteLaserUa?.let { "$it uA" } ?: "sin dato"), suave, 14f),
             texto("Voltaje: " + (s.voltajeOpticoUv?.let { "$it uV" } ?: "sin dato"), suave, 14f),
+            texto("Errores: " + (s.erroresOpticos ?: "sin dato"), suave, 14f),
             texto("Fuente: página de estado GPON del panel, solo lectura.", suave, 13f))))
         if (onActualizar != null) raiz.addView(boton("Actualizar lectura") {
             autoConectar = true; pantallaPrincipal()

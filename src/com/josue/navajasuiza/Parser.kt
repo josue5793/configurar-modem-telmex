@@ -254,27 +254,86 @@ object Parser {
 
     data class FibraJs(val rx: Double?, val tx: Double?, val temperatura: String?,
                        val corrienteUa: String?, val voltajeUv: String?,
-                       val umbralInf: Double?, val umbralSup: Double?)
+                       val umbralInf: Double?, val umbralSup: Double?,
+                       val estado: String? = null, val errores: String? = null)
+
+    // ---- 0.3.4: parser exacto de gpon_status (evidencia de consola) ----
+    // Josué aportó desde DevTools el objeto real: RXPower/TXPower son
+    // potencia óptica en centésimas de µW, TransceiverTemperature va
+    // en 1/256 °C, BiasCurrent en unidades de 2 µA y SupplyVottage
+    // (typo del firmware) en centésimas de volt. Verificado contra la
+    // tabla renderizada: 2180 -> -16.62 dBm, 171759 -> 2.35 dBm,
+    // 11110/256 = 43.40 °C, 5217*2 = 10434 µA, 32500*100 = 3250000 µV.
+    // rxsignal={rx_val:1490} y txsignal={tx_val:1310} son longitudes
+    // de onda en nm, NO potencias: nunca se parsean como dBm.
+    // SerialNumber y MACAddress no se leen ni se muestran.
+
+    /** Potencia DDM en centésimas de µW -> dBm. */
+    private fun potenciaDbm(crudo: String?): Double? {
+        val n = crudo?.let { numerosJs(it).firstOrNull() } ?: return null
+        if (n <= 0.0) return null
+        val dbm = 10 * Math.log10(n / 100.0 / 1000.0)
+        return (Math.round(dbm * 100) / 100.0).takeIf { it in -40.0..10.0 }
+    }
+
+    /** Umbral ya en dBm, con parte decimal separada (RXPowerLowerDec). */
+    private fun umbralDbm(entero: String?, decimal: String?): Double? {
+        val e = entero?.let { numerosJs(it).firstOrNull() } ?: return null
+        val d = decimal?.let { numerosJs(it).firstOrNull() } ?: 0.0
+        val signo = if (e < 0) -1.0 else 1.0
+        return (e + signo * Math.abs(d) / 100.0).takeIf { it in -40.0..10.0 }
+    }
 
     /** Fibra desde gpon_status/rxsignal/txsignal en objeto, arreglo
      *  posicional (orden de la tabla verificada, sin serie), cadena con
      *  separadores o variables sueltas. */
     fun fibraJs(html: String): FibraJs {
         val estado = asignacionJs(html, "gpon_status")
-        var rx = dbmJs(asignacionJs(html, "rxsignal"))
-        var tx = dbmJs(asignacionJs(html, "txsignal"))
+        // rxsignal/txsignal solo si traen dBm explícito o número en
+        // rango óptico; el objeto {rx_val:1490} es longitud de onda.
+        var rx = asignacionJs(html, "rxsignal")
+            ?.takeUnless { it.contains("rx_val") }?.let { dbmJs(it) }
+        var tx = asignacionJs(html, "txsignal")
+            ?.takeUnless { it.contains("tx_val") }?.let { dbmJs(it) }
         var temp: String? = null
         var corriente: String? = null
         var voltaje: String? = null
+        var estadoOptico: String? = null
+        var erroresOpticos: String? = null
+        var umbralInfExacto: Double? = null
+        var umbralSupExacto: Double? = null
         if (estado != null) {
+            // Exacto primero (0.3.4): nombres reales de gpon_status.
+            rx = potenciaDbm(campoJs(estado, listOf("RXPower"))) ?: rx
+            tx = potenciaDbm(campoJs(estado, listOf("TXPower"))) ?: tx
+            temp = campoJs(estado, listOf("TransceiverTemperature"))
+                ?.let { numerosJs(it).firstOrNull() }
+                ?.let { String.format(java.util.Locale.US, "%.2f °C", it / 256.0) }
+            corriente = campoJs(estado, listOf("BiasCurrent"))
+                ?.let { numerosJs(it).firstOrNull() }
+                ?.let { (it * 2).toLong().toString() }
+            voltaje = campoJs(estado, listOf("SupplyVottage", "SupplyVoltage"))
+                ?.let { numerosJs(it).firstOrNull() }
+                ?.let { (it * 100).toLong().toString() }
+            umbralInfExacto = umbralDbm(campoJs(estado, listOf("RXPowerLower")),
+                campoJs(estado, listOf("RXPowerLowerDec")))
+            umbralSupExacto = umbralDbm(campoJs(estado, listOf("RXPowerUpper")),
+                campoJs(estado, listOf("RXPowerUpperDec")))
+            estadoOptico = campoJs(estado, listOf("Status"))
+            val fec = campoJs(estado, listOf("FECError"))
+            val hec = campoJs(estado, listOf("HECError"))
+            val drop = campoJs(estado, listOf("DropPackets"))
+            if (fec != null || hec != null || drop != null)
+                erroresOpticos = "FEC ${fec ?: "sin dato"} · HEC ${hec ?: "sin dato"}" +
+                    " · descartados ${drop ?: "sin dato"}"
             rx = rx ?: dbmJs(campoJs(estado, listOf("rxsignal", "rxSignal", "rxPower",
                 "rx_power", "rx", "receivePower", "receivedPower", "opticalRx")))
             tx = tx ?: dbmJs(campoJs(estado, listOf("txsignal", "txSignal", "txPower",
                 "tx_power", "tx", "transmitPower", "transmittedPower", "opticalTx")))
-            temp = temperaturaJs(campoJs(estado, listOf("temperature", "temp", "temperatura")))
-            corriente = enteroEscaladoJs(campoJs(estado,
-                listOf("biasCurrent", "laserCurrent", "current", "corriente")), 2.0)
-            voltaje = enteroEscaladoJs(campoJs(estado,
+            temp = temp ?: temperaturaJs(campoJs(estado, listOf("temperature", "temp", "temperatura")))
+            corriente = corriente ?: enteroEscaladoJs(campoJs(estado,
+                listOf("laserCurrent", "current", "corriente")), 2.0)
+            voltaje = voltaje ?: enteroEscaladoJs(campoJs(estado,
                 listOf("voltage", "voltaje", "vcc")), 100.0)
             if (rx == null && tx == null) {
                 // Arreglo/cadena posicional: [serie, corriente, voltaje,
@@ -298,7 +357,9 @@ object Parser {
             }
         }
         return FibraJs(rx, tx, temp, corriente, voltaje,
-            dbmJs(asignacionJs(html, "rxPowLow")), dbmJs(asignacionJs(html, "rxPowUp")))
+            umbralInfExacto ?: dbmJs(asignacionJs(html, "rxPowLow")),
+            umbralSupExacto ?: dbmJs(asignacionJs(html, "rxPowUp")),
+            estadoOptico, erroresOpticos)
     }
 
     data class WanJs(val estado: String?, val tipo: String?, val ip: String?,
@@ -393,8 +454,8 @@ object Parser {
         val fibra = fibraJs(paginas["/wan_status.cgi?gpon"] ?: "")
         val wanVars = wanJs(paginas["/show_wan_status.cgi?ipv4"] ?: "")
         return base.copy(
-            rxDbm = base.rxDbm ?: fibra.rx,
-            txDbm = base.txDbm ?: fibra.tx,
+            rxDbm = fibra.rx ?: base.rxDbm,
+            txDbm = fibra.tx ?: base.txDbm,
             internetOk = internetReal ?: wanVars.internetOk,
             firmware = valorTras(equipo, listOf("Versión de software", "Version de software",
                 "Software Version", "Firmware", "Versión del firmware", "Version del firmware")),
@@ -426,7 +487,10 @@ object Parser {
             corrienteLaserUa = valorTras(gpon, listOf("Corriente del Láser del Módulo Óptico"))
                 ?.let { Regex("\\d+").find(it)?.value } ?: fibra.corrienteUa,
             voltajeOpticoUv = valorTras(gpon, listOf("Voltaje del Módulo Óptico"))
-                ?.let { Regex("\\d+").find(it)?.value } ?: fibra.voltajeUv
+                ?.let { Regex("\\d+").find(it)?.value } ?: fibra.voltajeUv,
+            estadoOptico = fibra.estado,
+            erroresOpticos = fibra.errores,
+            errores = fibra.errores ?: base.errores
         )
     }
 

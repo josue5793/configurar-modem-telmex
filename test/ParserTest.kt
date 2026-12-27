@@ -424,5 +424,52 @@ fun main() {
     afirmar(!estructuraJs.contains("-16.56") && !estructuraJs.contains("5217"),
         "diagnóstico JS no filtra valores")
 
+    // --- 0.3.4: gpon_status exacto, evidencia de consola de Josué ---
+    // Fixture con los valores de ejemplo observados, SIN serie ni MAC.
+    val gponConsola = """<script>
+        var gpon_status = {BiasCurrent: 5217, ConnectionMode: "VlanMuxMode",
+            DuplexMode: "", Enable: 0, IfName: "", LimitedConnections: 1,
+            MACAddress: "", MaxBitRate: "", MaxConnections: 1,
+            PersistentDevice: 0, RXPower: 2180, RXPowerLower: -30,
+            RXPowerLowerDec: 0, RXPowerUpper: 0, RXPowerUpperDec: 0,
+            Status: "Up", SupplyVottage: 32500, TXPower: 171759,
+            TransceiverTemperature: 11110, aes_state: 0, fec_state: 0,
+            stats: {BytesReceived: 3583758615, BytesSent: 995243406,
+                DropPackets: 0, FECAbility: 1, FECError: 0, FECMode: 0,
+                GponConnectionStat: 1, HECError: 0, LightSingnalMode: 1,
+                PacketsReceived: 12174743, PacketsSent: 2512078,
+                RXPower_s: "0", TXPower_s: "0"}};
+        var rxsignal = {rx_val: 1490};
+        var txsignal = {tx_val: 1310};
+        </script>"""
+    val fCon = Parser.fibraJs(gponConsola)
+    afirmar(fCon.rx == -16.62, "RXPower 2180 centésimas µW -> -16.62 dBm")
+    afirmar(fCon.tx == 2.35, "TXPower 171759 centésimas µW -> 2.35 dBm")
+    afirmar(fCon.temperatura == "43.40 °C", "TransceiverTemperature 11110/256")
+    afirmar(fCon.corrienteUa == "10434", "BiasCurrent 5217*2 µA")
+    afirmar(fCon.voltajeUv == "3250000", "SupplyVottage 32500*100 µV")
+    afirmar(fCon.umbralInf == -30.0 && fCon.umbralSup == 0.0,
+        "umbrales RXPowerLower/Upper en dBm")
+    afirmar(fCon.estado == "Up", "Status Up exacto")
+    afirmar(fCon.errores == "FEC 0 · HEC 0 · descartados 0",
+        "errores FEC/HEC/DropPackets de stats")
+    val tableroConsola = Parser.tablero(mapOf(
+        "/wan_status.cgi?gpon" to gponConsola))
+    afirmar(tableroConsola.rxDbm == -16.62 && tableroConsola.txDbm == 2.35,
+        "tablero fibra consola")
+    afirmar(tableroConsola.semaforo().contains("sana"),
+        "semáforo con umbrales exactos")
+    afirmar(tableroConsola.estadoOptico == "Up" &&
+        tableroConsola.erroresOpticos?.contains("FEC 0") == true,
+        "tablero estado/errores ópticos")
+    afirmar(Parser.fibraJs(
+        "<script>var rxsignal = {rx_val: 1490}; var txsignal = {tx_val: 1310};</script>"
+        ).rx == null, "rx_val 1490 es longitud de onda, no potencia")
+    val cacheConsola = CacheLectura.decodificar(CacheLectura.codificar(
+        Lectura(tableroConsola, emptyList(), emptyList(), fechaEpochMs = 1L)))
+    afirmar(cacheConsola?.salud?.estadoOptico == "Up" &&
+        cacheConsola.salud.erroresOpticos?.contains("HEC 0") == true,
+        "caché conserva estado/errores 0.3.4")
+
     println("TODAS LAS PRUEBAS PASARON")
 }
