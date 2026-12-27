@@ -133,7 +133,8 @@ object CryptoLogin {
                 Base64.getDecoder().decode(decKeyB64),
                 Base64.getDecoder().decode(decIvB64),
                 Base64.getDecoder().decode(limpio))
-            if (claro.contains('<')) claro else texto
+            if (claro.contains('<') || claro.trimStart().startsWith("{"))
+                claro else texto
         }.getOrElse { texto }
     }
 

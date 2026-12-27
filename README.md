@@ -12,6 +12,18 @@ Josué ese mismo día.
 
 ## Estado real
 
+- **0.5.2 diagnóstico de la respuesta del reinicio:** Josué probó
+  la 0.5.1 y el módem no se reinició: el `POST /reboot.cgi?reboot`
+  devolvió HTTP 200 con 113 bytes, sin `msg`, y el panel nunca
+  cayó. La 0.5.2 manda el envío como AJAX jQuery
+  (`X-Requested-With`, `Accept`, `Referer` de `reboot.cgi`,
+  `Origin`, Content-Type de formulario), un solo envío tras
+  confirmación en dos pasos, y captura la respuesta sanitizada
+  en el diagnóstico (claves, valores cortos seguros, extracto
+  redactado y cabeceras relevantes) para ver qué contestó el
+  módem. Detalle en
+  `documentacion/version-0-5-2-diagnostico-reinicio.md`.
+
 - **0.5.1 reinicio exacto:** Josué probó la 0.5.0 y el módem no se
   reinició: `reboot.cgi` no tiene formulario. Su evidencia de
   consola mostró botón `INPUT#do_reboot` sin `onclick` y listener

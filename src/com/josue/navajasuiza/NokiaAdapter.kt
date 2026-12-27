@@ -68,8 +68,18 @@ class NokiaG1425GAdapter : ModemAdapter {
         return codigo to texto
     }
 
-    /** POST con cuerpo crudo ya codificado; devuelve código, texto y headers. */
-    private fun pedirCrudo(url: String, cuerpo: String): Triple<Int, String, Map<String, List<String>>> {
+    /**
+     * POST con cuerpo crudo ya codificado; devuelve código, texto y
+     * headers. Con [ajaxJquery] replica las cabeceras que manda
+     * $.ajax en el navegador (0.5.2): X-Requested-With, Accept,
+     * Referer de la página que llama, Origin y Content-Type de
+     * formulario. La 0.5.1 mandaba Referer de la raíz y sin Accept;
+     * el módem respondió 200 sin `msg` y no se reinició.
+     */
+    private fun pedirCrudo(url: String, cuerpo: String,
+                           ajaxJquery: Boolean = false,
+                           referer: String? = null):
+            Triple<Int, String, Map<String?, List<String>>> {
         val con = URL(url).openConnection() as HttpURLConnection
         con.connectTimeout = 10000
         con.readTimeout = 30000
@@ -77,9 +87,18 @@ class NokiaG1425GAdapter : ModemAdapter {
         con.requestMethod = "POST"
         con.doOutput = true
         con.setRequestProperty("User-Agent", "ConfigurarModemTelmex/${Actualizacion.VERSION_ACTUAL} (solo lectura)")
-        con.setRequestProperty("Referer", url.substringBeforeLast("/") + "/")
-        con.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+        con.setRequestProperty("Referer",
+            referer ?: (url.substringBeforeLast("/") + "/"))
+        con.setRequestProperty("Content-Type",
+            if (ajaxJquery) "application/x-www-form-urlencoded"
+            else "application/x-www-form-urlencoded; charset=UTF-8")
         con.setRequestProperty("X-Requested-With", "XMLHttpRequest")
+        if (ajaxJquery) {
+            con.setRequestProperty("Accept", "*/*")
+            val u = URL(url)
+            con.setRequestProperty("Origin", "${u.protocol}://${u.host}" +
+                if (u.port > 0) ":${u.port}" else "")
+        }
         val cookieHeader = cookies.cookieStore.cookies.joinToString("; ") { "${it.name}=${it.value}" }
         if (cookieHeader.isNotEmpty()) con.setRequestProperty("Cookie", cookieHeader)
         con.outputStream.use { it.write(CryptoLogin.cuerpoForm(cuerpo)) }
@@ -252,7 +271,7 @@ class NokiaG1425GAdapter : ModemAdapter {
         // Diagnóstico del intento, sanitizado al salir: solo pasos,
         // códigos y nombres de campos; nunca valores ni credenciales.
         diagnostico.add("Reinicio solicitado desde Mantenimiento tras " +
-            "confirmación reforzada en dos pasos de Josué (0.5.1).")
+            "confirmación reforzada en dos pasos de Josué (0.5.2).")
         return try {
             progreso("Abriendo sesión para mantenimiento…")
             val (_, inicio) = pedir("$base/")
@@ -265,16 +284,30 @@ class NokiaG1425GAdapter : ModemAdapter {
             progreso("Enviando reinicio (un solo envío)…")
             // Envío exacto de la consola de Josué (0.5.1): sin
             // formulario, POST /reboot.cgi?reboot con cuerpo "data",
-            // una sola vez. Respaldo: formulario capturado si el
-            // firmware cambiara. Sin reconocimiento no se envía nada.
+            // una sola vez. En la prueba real devolvió 200 con 113
+            // bytes, sin msg, y no reinició: la 0.5.2 manda las
+            // cabeceras AJAX de jQuery y captura la respuesta
+            // sanitizada para ver qué contestó el módem. Respaldo:
+            // formulario capturado si el firmware cambiara. Sin
+            // reconocimiento no se envía nada.
             val codigo: Int
             if (Parser.reinicioExacto(pagina)) {
                 diagnostico.add("Reinicio exacto reconocido: botón do_reboot, " +
                     "POST /reboot.cgi?reboot, cuerpo data (evidencia de consola).")
-                val (c, respuesta, _) = pedirCrudo("$base/reboot.cgi?reboot", "data")
+                diagnostico.add("Envío reinicio como AJAX jQuery: " +
+                    "Content-Type=application/x-www-form-urlencoded, " +
+                    "Accept=*/*, X-Requested-With=XMLHttpRequest, " +
+                    "Referer=/reboot.cgi, Origin del módem, cuerpo " +
+                    "data (4 bytes), un solo envío.")
+                val (c, respuestaCruda, headers) = pedirCrudo(
+                    "$base/reboot.cgi?reboot", "data",
+                    ajaxJquery = true, referer = "$base/reboot.cgi")
                 codigo = c
+                val respuesta = CryptoLogin.descifrarRespuesta(
+                    respuestaCruda, decKeyB64, decIvB64)
                 val msg = Parser.msgReinicio(respuesta)
-                diagnostico.add("Respuesta del reinicio: HTTP $codigo, msg=${msg ?: "(sin msg)"}.")
+                diagnostico.addAll(Parser.diagnosticoRespuestaReinicio(
+                    codigo, respuesta, headers))
                 if (msg == "qtnupgrading") {
                     return ResultadoReinicio.Error(
                         "La placa WiFi (QTN) se está actualizando: el panel pide " +

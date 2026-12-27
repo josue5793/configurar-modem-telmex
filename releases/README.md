@@ -1,5 +1,16 @@
 # Releases
 
+Configurar Módem Telmex 0.5.2 — diagnóstico de la respuesta del
+reinicio: la 0.5.1 devolvió HTTP 200 con 113 bytes, sin `msg`, y el
+módem no se reinició. Envío como AJAX jQuery (`X-Requested-With`,
+`Accept`, `Referer` de `reboot.cgi`, `Origin`, Content-Type de
+formulario), un solo envío tras confirmación en dos pasos, y
+respuesta capturada sanitizada en el diagnóstico (claves, valores
+cortos seguros, extracto redactado, cabeceras relevantes y
+Content-Type enviado/recibido). `versionCode=18`. Detalle en
+`documentacion/version-0-5-2-diagnostico-reinicio.md`.
+
+
 Configurar Módem Telmex 0.5.1 — reinicio exacto: `reboot.cgi` sin
 formulario, botón `do_reboot`, `POST /reboot.cgi?reboot` con cuerpo
 `data` una sola vez tras confirmación en dos pasos, parseo de

@@ -550,7 +550,7 @@ fun main() {
     afirmar(!Actualizacion.esNueva("v0.4.1", "0.4.1"), "0.4.1 no se reinstala")
 
     // --- 0.4.2: diagnóstico completo + dispositivos tolerante ---
-    afirmar(Actualizacion.VERSION_ACTUAL == "0.5.1", "VERSION_ACTUAL 0.5.1")
+    afirmar(Actualizacion.VERSION_ACTUAL == "0.5.2", "VERSION_ACTUAL 0.5.2")
     afirmar(Actualizacion.esNueva("v0.4.2", "0.4.1"), "0.4.2 nueva sobre 0.4.1")
     afirmar(!Actualizacion.esNueva("v0.4.2", "0.4.2"), "0.4.2 no se reinstala")
     // devicelist como arreglos posicionales con interfaz e IP
@@ -793,6 +793,48 @@ fun main() {
         "Respuesta del reinicio: HTTP 200, msg=qtnupgrading.")).joinToString("\n")
     afirmar(diag051.contains("msg=qtnupgrading") && !diag051.contains("192.168"),
         "0.5.1 diagnóstico de reinicio sanitizado con msg")
+
+    // 0.5.2 diagnóstico de la respuesta: la 0.5.1 devolvió 200 con
+    // 113 bytes, sin msg y sin reiniciar. Se captura el cuerpo
+    // sanitizado (claves y valores cortos seguros), cabeceras
+    // relevantes y Content-Type; secretos nunca salen.
+    val resp052 = Parser.diagnosticoRespuestaReinicio(200,
+        """{"result":"error","code":3,"detail":"session expired",""" +
+            """"token":"toksecreto052","SerialNumber":"SERIE052",""" +
+            """"ip":"192.168.1.254","mac":"AA:BB:CC:DD:EE:FF",""" +
+            """"ssid":"RedEjemplo24","largo":"abcdefghijklmnopqrstuvwxyz0123456789"}""",
+        mapOf("Content-Type" to listOf("application/json"),
+            "Content-Length" to listOf("113"),
+            "Server" to listOf("mini_httpd"),
+            "Set-Cookie" to listOf("sid=secreto052; Path=/"),
+            "X-SID" to listOf("secreto052")))
+        .joinToString("\n")
+    afirmar(resp052.contains("result=error") &&
+        resp052.contains("code=3") &&
+        resp052.contains("detail=session expired") &&
+        resp052.contains("Content-Type recibido=application/json") &&
+        resp052.contains("content-length=113") &&
+        resp052.contains("X-SID=presente") &&
+        resp052.contains("Set-Cookie nombres=sid"),
+        "0.5.2 respuesta reinicio claves y cabeceras")
+    afirmar(!resp052.contains("toksecreto052") &&
+        !resp052.contains("SERIE052") &&
+        !resp052.contains("192.168.1.254") &&
+        !resp052.contains("AA:BB") &&
+        !resp052.contains("RedEjemplo24") &&
+        !resp052.contains("secreto052") &&
+        !resp052.contains("abcdefghijklmnopqrstuvwxyz0123456789"),
+        "0.5.2 respuesta reinicio sin secretos")
+    val respHtml052 = Parser.diagnosticoRespuestaReinicio(200,
+        "<html><body>Please login again</body></html>",
+        mapOf("Content-Type" to listOf("text/html")))
+        .joinToString("\n")
+    afirmar(respHtml052.contains("extracto sanitizado") &&
+        respHtml052.contains("Please login again") &&
+        respHtml052.contains("(sin msg)"),
+        "0.5.2 respuesta HTML sin msg visible sanitizada")
+    afirmar(Actualizacion.esNueva("v0.5.2", "0.5.1"),
+        "0.5.2 nueva sobre 0.5.1")
 
     println("TODAS LAS PRUEBAS PASARON")
 }

@@ -1220,6 +1220,104 @@ object Parser {
         Regex(""""msg"\s*:\s*"([^"]*)"""").find(respuesta)
             ?.groupValues?.get(1)?.trim()?.ifBlank { null }
 
+    /**
+     * Diagnóstico de la respuesta del reinicio (0.5.2): Josué probó la
+     * 0.5.1 y el POST devolvió HTTP 200 con 113 bytes, sin `msg`, y el
+     * módem no se reinició. Sin ver ese cuerpo no se sabe si fue un
+     * error, una página de sesión o un JSON con otra clave. Se captura
+     * sanitizado: claves con valores cortos no sensibles, extracto
+     * redactado y cabeceras relevantes. Nunca salen contraseñas,
+     * tokens, serie, MAC, IP, SSID ni valores largos.
+     */
+    fun diagnosticoRespuestaReinicio(
+        codigo: Int, cuerpo: String,
+        headers: Map<String?, List<String>>
+    ): List<String> {
+        val sensible = Regex("(?i)password|passwd|pswd|token|nonce|csrf|" +
+            "sid|cookie|serial|serie|mac|ssid|secret|auth|session|clave|" +
+            "hostname|username|usuario")
+        fun valorSeguro(clave: String, valor: String): String {
+            val v = valor.trim().trim('"', '\'')
+            val peligroso = sensible.containsMatchIn(clave) ||
+                Regex("\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b").containsMatchIn(v) ||
+                Regex("(?i)\\b[0-9a-f]{2}([:-][0-9a-f]{2}){5}\\b")
+                    .containsMatchIn(v) ||
+                Regex("[A-Za-z0-9+/=_-]{24,}").containsMatchIn(v)
+            return if (peligroso) "***" else v.take(48)
+        }
+        val pares = linkedMapOf<String, String>()
+        Regex(""""([A-Za-z_][\w.-]{0,40})"\s*:\s*("(?:[^"\\]|\\.)*"|[^,}\]\s]+)""")
+            .findAll(cuerpo).forEach { m ->
+                pares.putIfAbsent(m.groupValues[1],
+                    valorSeguro(m.groupValues[1], m.groupValues[2]))
+            }
+        if (pares.isEmpty()) {
+            Regex("""(?:^|[?&;\s])([A-Za-z_][\w.-]{0,40})=([^&\s<]{1,80})""")
+                .findAll(cuerpo).forEach { m ->
+                    pares.putIfAbsent(m.groupValues[1],
+                        valorSeguro(m.groupValues[1], m.groupValues[2]))
+                }
+        }
+        var extracto = cuerpo.replace(Regex("\\s+"), " ").trim()
+        extracto = Regex("(?i)(\"(?:[^\"]*(?:password|passwd|pswd|token|" +
+            "nonce|csrf|sid|cookie|serial|serie|mac|ssid|secret|auth|" +
+            "session|clave|hostname|username|usuario)[^\"]*)\"\\s*:\\s*)" +
+            "\"[^\"]*\"").replace(extracto, "$1\"***\"")
+        extracto = Regex("(?i)\\b(password|passwd|pswd|token|nonce|" +
+            "csrf_token|sid|serialnumber|serial|serie|ssid|hostname)" +
+            "(\\s*[:=]\\s*)[^\\s,;\"'<]+").replace(extracto, "$1$2***")
+        extracto = Regex("(?i)\\b[0-9a-f]{2}([:-][0-9a-f]{2}){5}\\b")
+            .replace(extracto, "[MAC]")
+        extracto = Regex("\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b")
+            .replace(extracto, "[IP]")
+        extracto = Regex("[A-Za-z0-9+/=_-]{24,}")
+            .replace(extracto, "[valor largo]")
+        if (extracto.length > 600)
+            extracto = extracto.take(600) + "… (recortado)"
+        val porNombre = headers.entries
+            .filter { it.key != null }
+            .associate { it.key!!.lowercase() to it.value }
+        fun cabecera(nombre: String): String? =
+            porNombre[nombre]?.firstOrNull()?.take(120)
+        val relevantes = listOf("content-type", "content-length",
+            "server", "cache-control", "expires", "pragma")
+            .mapNotNull { n -> cabecera(n)?.let { "$n=$it" } }
+        val location = cabecera("location")?.let {
+            "location=" + it.replace(
+                Regex("\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b"), "[IP]")
+                .replace(Regex("(?i)(token|sid|nonce)=[^&\\s]+"), "$1=***")
+        }
+        val cookies = porNombre["set-cookie"]?.map {
+            it.substringBefore("=").trim() }?.distinct().orEmpty()
+        val otros = porNombre.keys
+            .filter { it !in listOf("content-type", "content-length",
+                "server", "cache-control", "expires", "pragma",
+                "location", "set-cookie", "x-sid", "date") }
+            .sorted()
+        return listOf(
+            "Respuesta del reinicio: HTTP $codigo, " +
+                "${cuerpo.toByteArray(Charsets.UTF_8).size} bytes, " +
+                "msg=${msgReinicio(cuerpo) ?: "(sin msg)"}, " +
+                "Content-Type recibido=" +
+                (cabecera("content-type") ?: "(sin cabecera)") + ".",
+            "Respuesta del reinicio claves: " +
+                if (pares.isEmpty()) "(ninguna reconocida)"
+                else pares.entries.take(20)
+                    .joinToString(", ") { "${it.key}=${it.value}" },
+            "Respuesta del reinicio extracto sanitizado: " +
+                extracto.ifEmpty { "(cuerpo vacío)" },
+            "Respuesta del reinicio cabeceras: " +
+                (relevantes + listOfNotNull(location) +
+                    listOf("X-SID=" + if ("x-sid" in porNombre)
+                        "presente" else "ausente",
+                        "Set-Cookie nombres=" +
+                            cookies.joinToString(",")
+                                .ifEmpty { "(ninguna)" },
+                        "otras=" + otros.joinToString(",")
+                            .ifEmpty { "(ninguna)" }))
+                    .joinToString("; "))
+    }
+
     fun formularioReinicio(html: String): FormularioAccion? {
         for (f in Regex("(?is)<form[^>]*>(.*?)</form>").findAll(html)) {
             val bloque = f.value; val bajo = bloque.lowercase()
