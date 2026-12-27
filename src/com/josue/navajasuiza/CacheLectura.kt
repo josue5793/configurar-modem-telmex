@@ -28,7 +28,9 @@ object CacheLectura {
             e(s.corrienteLaserUa), e(s.voltajeOpticoUv),
             e(s.estadoOptico), e(s.erroresOpticos),
             s.conteo24?.toString() ?: "", s.conteo5?.toString() ?: "",
-            s.conteoCable?.toString() ?: "", e(s.dispositivosMotivo)
+            s.conteoCable?.toString() ?: "", e(s.dispositivosMotivo),
+            // 0.5.0 al final: la caché 0.4.3 se sigue leyendo.
+            s.conteoSinBanda?.toString() ?: ""
         ).joinToString("|")
         val disp = l.dispositivos.joinToString("\n") { x ->
             listOf(e(x.nombre), e(x.tipo), e(x.banda), e(x.ip),
@@ -79,7 +81,8 @@ object CacheLectura {
                 conteo24 = c.getOrNull(26)?.toIntOrNull(),
                 conteo5 = c.getOrNull(27)?.toIntOrNull(),
                 conteoCable = c.getOrNull(28)?.toIntOrNull(),
-                dispositivosMotivo = d(c.getOrElse(29) { "" })
+                dispositivosMotivo = d(c.getOrElse(29) { "" }),
+                conteoSinBanda = c.getOrNull(30)?.toIntOrNull()
             )
             val indiceDiag = lineas.indexOf(MARCADOR_DIAGNOSTICO)
             val lineasDispositivos = if (indiceDiag >= 0)

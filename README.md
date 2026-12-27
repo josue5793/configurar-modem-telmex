@@ -12,6 +12,24 @@ Josué ese mismo día.
 
 ## Estado real
 
+- **0.5.0 sección 3, Dispositivos/WiFi + reinicio:** el diagnóstico
+  completo 0.4.3 de Josué mostró que `devicelist` es una expresión
+  vacía y la lista real es `device_cfg` (arreglo de hosts con
+  `HostName`, `IPAddress`, `Active`, `InterfaceType`). Parser
+  exacto: activos por `Active`, banda por `InterfaceType`
+  (`wlan0`=2.4, `wlan1`=5, `eth`=cable; lo demás «Sin banda», nunca
+  inventado), SSID 2.4/5 desde `wlan_ssid` (8 objetos) y pantalla
+  propia «Dispositivos y WiFi» con la lista. Nombre/IP/SSID solo en
+  el teléfono; el diagnóstico trae conteos y claves conocidas, sin
+  fragmentos IPv6. En la misma entrega, a petición de Josué, el
+  **reinicio en Mantenimiento**: confirmación reforzada en dos
+  pasos, formulario de `reboot.cgi` capturado y enviado una sola
+  vez, verificación de que el panel cae y vuelve, diagnóstico
+  sanitizado del intento. Riesgo: primera escritura, no probada
+  contra el módem real desde el entorno de Lalo. Detalle y ruta
+  sección por sección en
+  `documentacion/version-0-5-0-dispositivos-wifi-reinicio.md`.
+
 - **0.4.3 diagnóstico completo persistido:** Josué copió en la 0.4.2
   solo el encabezado y «Lectura guardada en caché local» (`Líneas:
   1`): la caché no guardaba el diagnóstico y al reconstruirla se

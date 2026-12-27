@@ -34,6 +34,9 @@ data class Salud(
     val conteo24: Int? = null,
     val conteo5: Int? = null,
     val conteoCable: Int? = null,
+    // 0.5.0 sección 3: activos cuya InterfaceType no clasifica en
+    // banda conocida; se cuentan aparte, nunca se inventa su banda.
+    val conteoSinBanda: Int? = null,
     val dispositivosMotivo: String? = null
 ) {
     /** Semáforo según los umbrales que reporta el propio módem. */

@@ -550,7 +550,7 @@ fun main() {
     afirmar(!Actualizacion.esNueva("v0.4.1", "0.4.1"), "0.4.1 no se reinstala")
 
     // --- 0.4.2: diagnóstico completo + dispositivos tolerante ---
-    afirmar(Actualizacion.VERSION_ACTUAL == "0.4.3", "VERSION_ACTUAL 0.4.3")
+    afirmar(Actualizacion.VERSION_ACTUAL == "0.5.0", "VERSION_ACTUAL 0.5.0")
     afirmar(Actualizacion.esNueva("v0.4.2", "0.4.1"), "0.4.2 nueva sobre 0.4.1")
     afirmar(!Actualizacion.esNueva("v0.4.2", "0.4.2"), "0.4.2 no se reinstala")
     // devicelist como arreglos posicionales con interfaz e IP
@@ -666,6 +666,108 @@ fun main() {
         DiagnosticoPersistente.Guardado(20L, listOf("nuevo"))
         )?.lineas == listOf("nuevo"),
         "0.4.3 copia el diagnóstico más reciente")
+
+
+    // --- 0.5.0 sección 3: device_cfg exacto + reinicio en la entrega ---
+    // Fixture inventada con la forma del diagnóstico real 0.4.3 de
+    // Josué: devicelist expresión vacía, device_cfg arreglo de hosts,
+    // wlan_ssid 8 objetos. Sin datos reales.
+    afirmar(Actualizacion.esNueva("v0.5.0", "0.4.3"), "0.5.0 nueva sobre 0.4.3")
+    afirmar(!Actualizacion.esNueva("v0.5.0", "0.5.0"), "0.5.0 no se reinstala")
+    val disp050 = """<script>
+        var devicelist = buildList();
+        var wlan_ssid = [
+          {SSID: "RedEjemplo24", BSSID: "02:00:00:00:00:01"},
+          {SSID: "", BSSID: "02:00:00:00:00:02"},
+          {SSID: "", BSSID: "02:00:00:00:00:03"},
+          {SSID: "", BSSID: "02:00:00:00:00:04"},
+          {SSID: "RedEjemplo5", BSSID: "02:00:00:00:00:05"},
+          {SSID: "", BSSID: "02:00:00:00:00:06"},
+          {SSID: "", BSSID: "02:00:00:00:00:07"},
+          {SSID: "", BSSID: "02:00:00:00:00:08"}];
+        var lan_wlan_Name = {LAN0: "LAN0", WLAN0: "WLAN0", WLAN1: "WLAN1"};
+        var device_cfg = [
+          {_oid: 1, HostName: "TelefonoEjemplo", IPAddress: "192.168.1.50",
+           MACAddress: "02:00:00:00:01:01", Active: 1, InterfaceType: "wlan0",
+           AddressSource: "DHCP", LeaseTimeRemaining: 3600,
+           IPv6Address: "fe80:0000:1111:2222:3333:4444:5555:6666"},
+          {_oid: 2, HostName: "TeleEjemplo", IPAddress: "192.168.1.51",
+           MACAddress: "02:00:00:00:01:02", Active: 1, InterfaceType: "wlan1"},
+          {_oid: 3, HostName: "PCEjemplo", IPAddress: "192.168.1.52",
+           MACAddress: "02:00:00:00:01:03", Active: "1", InterfaceType: "eth0"},
+          {_oid: 4, HostName: "CamaraEjemplo", IPAddress: "192.168.1.53",
+           MACAddress: "02:00:00:00:01:04", Active: 1, InterfaceType: "wlan2"},
+          {_oid: 5, HostName: "TabletEjemplo", IPAddress: "192.168.1.54",
+           MACAddress: "02:00:00:00:01:05", Active: 0, InterfaceType: "wlan0"},
+          {_oid: 6, HostName: "TelefonoEjemplo", IPAddress: "192.168.1.50",
+           MACAddress: "02:00:00:00:01:01", Active: 0, InterfaceType: "wlan0"},
+          {_oid: 7, HostName: "Unknown", IPAddress: "192.168.1.55",
+           MACAddress: "02:00:00:00:01:07", Active: 1, InterfaceType: ""}];
+        </script>"""
+    val d050 = Parser.dispositivosJs(disp050)
+    afirmar(d050.lista?.size == 6, "0.5.0 device_cfg reconocidos sin duplicar MAC")
+    afirmar(d050.conteo24 == 1 && d050.conteo5 == 1 && d050.conteoCable == 1,
+        "0.5.0 conteos reales 2.4/5/cable solo activos")
+    afirmar(d050.conteoSinBanda == 2 &&
+        d050.motivo?.contains("sin banda clasificada") == true,
+        "0.5.0 wlan2 y sin interfaz quedan sin banda, no se inventa")
+    afirmar(d050.ssid == "RedEjemplo24" && d050.ssid5 == "RedEjemplo5",
+        "0.5.0 SSID 2.4/5 desde wlan_ssid objetos")
+    afirmar(d050.lista?.count { it.activo } == 5 &&
+        d050.lista?.any { it.nombre == "Dispositivo" && it.activo } == true,
+        "0.5.0 Active manda y Unknown no inventa nombre")
+    val tablero050 = Parser.tablero(mapOf("/lan_status.cgi?wlan" to disp050))
+    afirmar(tablero050.conteo24 == 1 && tablero050.conteo5 == 1 &&
+        tablero050.conteoSinBanda == 2 && tablero050.ssid5 == "RedEjemplo5",
+        "0.5.0 tarjetas WiFi con conteo real y sin banda")
+    val cache050 = CacheLectura.decodificar(CacheLectura.codificar(
+        Lectura(tablero050, d050.lista ?: emptyList(), emptyList(),
+            fechaEpochMs = 2L)))
+    afirmar(cache050?.salud?.conteoSinBanda == 2 &&
+        cache050.salud.conteo24 == 1, "0.5.0 caché conserva sin banda")
+    val profunda050 = Parser.estructura(mapOf(
+        "/lan_status.cgi?wlan" to disp050,
+        "/overview.cgi" to "<script>var DeviceStatus = {status: 1, " +
+            "IPv6Address: \"fe80:0000:1111:2222:3333:4444:5555:6666\"};</script>"))
+        .joinToString("\n")
+    afirmar(profunda050.contains("device_cfg reconocidos=6 activos=5"),
+        "0.5.0 profunda device_cfg conteos")
+    afirmar(profunda050.contains("wlan_ssid con SSID=2"),
+        "0.5.0 profunda wlan_ssid solo conteo")
+    afirmar(profunda050.contains("devicelist no es la lista"),
+        "0.5.0 profunda devicelist expresión documentada")
+    afirmar(!profunda050.contains("TelefonoEjemplo") &&
+        !profunda050.contains("192.168.1.50") &&
+        !profunda050.contains("02:00:00") &&
+        !profunda050.contains("RedEjemplo24") &&
+        !profunda050.contains("fe80"),
+        "0.5.0 diagnóstico sin nombre/IP/MAC/SSID ni fragmentos IPv6")
+    // device_cfg vacío es 0 real; sin hosts se cae al respaldo.
+    val dVacio = Parser.dispositivosJs(
+        "<script>var device_cfg = [];</script>")
+    afirmar(dVacio.lista?.isEmpty() == true && dVacio.conteo24 == 0,
+        "0.5.0 device_cfg vacío es 0 real")
+    // Reinicio en la misma entrega: formulario parseado, nunca
+    // ejecutado en pruebas; diagnóstico del intento sanitizado.
+    val reboot050 = """<form action="/reboot.cgi" method="post">
+        <input type="hidden" name="csrf_token" value="ejemplo050">
+        <input type="submit" name="reboot" value="Reiniciar"></form>"""
+    val form050 = Parser.formularioReinicio(reboot050)
+    afirmar(form050?.accion == "/reboot.cgi" && form050.metodo == "POST" &&
+        form050.campos.keys == setOf("csrf_token", "reboot"),
+        "0.5.0 reboot formulario parseado sin ejecutarlo")
+    val diagReboot = Parser.sanitizarDiagnostico(listOf(
+        "Reinicio solicitado desde Mantenimiento tras confirmación " +
+            "reforzada en dos pasos de Josué (0.5.0).",
+        "Formulario reinicio capturado: destino=/reboot.cgi, " +
+            "método=POST, campos=[csrf_token, reboot]",
+        "csrf_token=ejemplo050 SSID=\"RedEjemplo24\" host 192.168.1.254"))
+        .joinToString("\n")
+    afirmar(!diagReboot.contains("ejemplo050") &&
+        !diagReboot.contains("RedEjemplo24") &&
+        !diagReboot.contains("192.168.1.254") &&
+        diagReboot.contains("confirmación reforzada en dos pasos"),
+        "0.5.0 diagnóstico de reinicio sanitizado")
 
     println("TODAS LAS PRUEBAS PASARON")
 }

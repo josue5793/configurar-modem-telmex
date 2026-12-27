@@ -193,7 +193,9 @@ object Parser {
     /** Campo de objeto JS por clave: valor cadena o número tras `clave:`/`clave=`. */
     private fun campoJs(texto: String, claves: List<String>): String? {
         for (clave in claves) {
-            val re = Regex("(?i)[\"']?" + Regex.escape(clave) +
+            // (?<![\w]) evita que SSID coincida dentro de BSSID o
+            // Active dentro de LastActiveTime (0.5.0).
+            val re = Regex("(?i)(?<![\\w])[\"']?" + Regex.escape(clave) +
                 "[\"']?\\s*[:=]\\s*(?:[\"']([^\"']{1,80})[\"']|(-?\\d+(?:[.,]\\d+)?))")
             val m = re.find(texto) ?: continue
             return (m.groupValues[1].ifEmpty { m.groupValues[2] }).trim()
@@ -470,16 +472,24 @@ object Parser {
             uptime, ok)
     }
 
-    // ---- 0.4.0: dispositivos/WiFi desde lan_status.cgi?wlan ----
-    // Vars reales del diagnóstico: devicelist, wlan_ssid, device_cfg,
-    // ethnum, wlnum; la página usa e.DeviceName/e.IPAddress/
-    // e.MACAddress. Conteo solo si devicelist se reconoce como lista
-    // de objetos con nombre/IP; si no, null y la tarjeta dice
-    // «en construcción» con motivo, no 0 falso.
+    // ---- 0.5.0 sección 3: dispositivos/WiFi desde device_cfg ----
+    // Diagnóstico completo de Josué en 0.4.3 (26-dic-2026): las 4
+    // páginas útiles llegaron rápidas, fibra -16.6 dBm e Internet
+    // Conectado PPPoE, pero WiFi/dispositivos seguían en construcción.
+    // La causa: devicelist es expresion(16) con 0 elementos, NO es la
+    // lista. La lista real es device_cfg: arreglo[19] de objetos con
+    // _oid, HostName, IPAddress, MACAddress, Active, InterfaceType,
+    // AddressSource, LeaseTimeRemaining y X_ALU_COM_LastActiveTime;
+    // interfaces wlan0×2 reconocidas en el diagnóstico. wlan_ssid son
+    // 8 objetos {SSID, BSSID, ...} y lan_wlan_Name trae LAN0-3 y
+    // WLAN0-9. Nombre/IP/SSID solo se muestran en el teléfono de
+    // Josué: nunca en diagnóstico, documentación ni fixtures reales.
 
     data class DispositivosJs(val lista: List<Dispositivo>?, val motivo: String?,
                               val conteo24: Int?, val conteo5: Int?,
-                              val conteoCable: Int?, val ssid: String?)
+                              val conteoCable: Int?, val ssid: String?,
+                              val ssid5: String? = null,
+                              val conteoSinBanda: Int? = null)
 
     // 0.4.2: elementos de primer nivel de devicelist en sus formas
     // posibles (objetos, arreglos posicionales, cadenas con
@@ -516,34 +526,161 @@ object Parser {
         }
     }
 
-    private fun bandaDe(interfaz: String?, tipoConexion: String): String {
-        val i = interfaz?.lowercase()?.trim() ?: ""
+    /**
+     * Banda exacta por InterfaceType (0.5.0): wlan0/wl0/SSID1 = 2.4
+     * GHz, wlan1/wl1/SSID5 o 5 GHz/802.11ac = 5 GHz, eth/lan numerado
+     * o Ethernet = Cable. Cualquier otra interfaz (wlan2+, rutas del
+     * panel, vacío) queda «Sin banda»: se cuenta aparte y nunca se
+     * inventa su banda.
+     */
+    private fun bandaExacta(interfaz: String?, tipoConexion: String = ""): String {
+        val i = interfaz?.lowercase()?.trim()
+            ?.replace(Regex("[\\s_-]+"), "") ?: ""
         val tc = tipoConexion.lowercase()
+        fun es(vararg nombres: String) = nombres.any { i == it || i.endsWith(".$it") }
         return when {
-            i in listOf("wlan1", "wl1", "wlan5", "ssid5") || i.contains("5ghz") ||
-                i.contains("5_ghz") || tc.contains("5 ghz") || tc.contains("5ghz") ||
-                tc.contains("802.11ac") -> "5 GHz"
-            i in listOf("wlan0", "wl0", "wlan2", "ssid1", "ssid2") || i.contains("2.4") ||
-                tc.contains("2.4") || tc.contains("802.11b") || tc.contains("802.11g") -> "2.4 GHz"
-            i.startsWith("eth") || i.startsWith("lan") && i.any { it.isDigit() } ||
-                tc.contains("ethernet") || tc.contains("cable") -> "Cable"
-            i.startsWith("wlan") || i.startsWith("wl") || tc.contains("wifi") ||
-                tc.contains("wi-fi") || tc.contains("wireless") -> "WiFi"
-            else -> "WiFi"
+            es("wlan1", "wl1", "ssid5") || i.contains("5ghz") ||
+                i.contains("802.11ac") || tc.contains("5 ghz") ||
+                tc.contains("5ghz") || tc.contains("802.11ac") -> "5 GHz"
+            es("wlan0", "wl0", "ssid1") || i.contains("2.4ghz") ||
+                i.contains("802.11b") || i.contains("802.11g") ||
+                tc.contains("2.4") -> "2.4 GHz"
+            i.matches(Regex("eth\\d*")) || i.matches(Regex("lan\\d+")) ||
+                i.contains("ethernet") || tc.contains("ethernet") ||
+                tc.contains("cable") -> "Cable"
+            else -> "Sin banda"
         }
     }
+
+    /** Respaldo devicelist (0.4.x): sin clasificar = WiFi genérico. */
+    private fun bandaDe(interfaz: String?, tipoConexion: String): String =
+        bandaExacta(interfaz, tipoConexion).let {
+            if (it == "Sin banda") "WiFi" else it
+        }
 
     private fun activoDe(estado: String?): Boolean =
         estado?.lowercase()?.trim() !in listOf("0", "false", "inactive", "inactivo",
             "disconnected", "desconectado", "offline", "down")
 
+    /** Activo exacto de device_cfg: solo con Active positivo explícito. */
+    private fun activoExacto(estado: String?): Boolean =
+        estado?.lowercase()?.trim() in listOf("1", "true", "active", "activo",
+            "connected", "conectado", "online", "up", "yes", "si", "sí")
+
+    /**
+     * SSID 2.4/5 desde wlan_ssid (0.5.0): 8 objetos {SSID, BSSID,...};
+     * el primero es la red 2.4 principal y el quinto (SSID5, según el
+     * mapa del panel: SSID1-4 en 2.4 y SSID5 en 5 GHz) la de 5 GHz.
+     * Solo para mostrar en el teléfono; el diagnóstico nunca los trae.
+     * Un valor con forma de MAC/IP no es SSID y se descarta.
+     */
+    private fun ssidsWlan(html: String): Pair<String?, String?> {
+        val crudo = asignacionJs(html, "wlan_ssid") ?: return null to null
+        fun limpio(v: String?): String? = v?.trim()?.takeIf { it.isNotBlank() }
+            ?.takeUnless {
+                Regex("(?i)^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$").matches(it) ||
+                    Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$").matches(it)
+            }
+        val elementos = elementosJs(crudo)
+        val objetos = elementos.filter { it.trim().startsWith("{") }
+        if (objetos.isNotEmpty()) {
+            val ssids = objetos.map { limpio(campoJs(it, listOf("SSID", "Ssid", "ssid"))) }
+            return ssids.firstOrNull { it != null } to
+                if (ssids.size >= 5) ssids[4] else null
+        }
+        val cadenas = cadenasJs(crudo).mapNotNull { limpio(it) }
+        return cadenas.firstOrNull() to
+            if (cadenas.size >= 5) cadenas[4] else null
+    }
+
+    /**
+     * Parser exacto de device_cfg (0.5.0). Devuelve null si la
+     * variable no viene o ningún elemento trae claves de host (para
+     * caer al respaldo devicelist); arreglo vacío es 0 real.
+     * La MAC solo se usa en memoria para deduplicar: no se guarda en
+     * el dispositivo, la caché ni el diagnóstico.
+     */
+    private fun dispositivosDeviceCfg(html: String, ssid24: String?,
+                                      ssid5: String?): DispositivosJs? {
+        val crudo = asignacionJs(html, "device_cfg") ?: return null
+        val elementos = elementosJs(crudo)
+        val objetos = elementos.filter { it.trim().startsWith("{") }
+        if (objetos.isEmpty()) {
+            return if (crudo.trim().startsWith("[") && elementos.isEmpty())
+                DispositivosJs(emptyList(), null, 0, 0, 0, ssid24, ssid5, 0)
+            else null
+        }
+        val clavesHost = listOf("_oid", "HostName", "IPAddress",
+            "MACAddress", "Active", "InterfaceType")
+        fun esHost(el: String) = clavesHost.any { clave ->
+            Regex("(?i)[\"']?" + Regex.escape(clave) + "[\"']?\\s*[:=]")
+                .containsMatchIn(el)
+        }
+        val hosts = objetos.filter { esHost(it) }
+        if (hosts.isEmpty()) return null
+        val porClave = linkedMapOf<String, Dispositivo>()
+        hosts.forEachIndexed { indice, el ->
+            val nombreCrudo = campoJs(el, listOf("HostName", "Hostname",
+                "hostName"))?.trim()
+            val nombre = nombreCrudo?.takeIf {
+                it.isNotBlank() && !it.startsWith("Unknown", true)
+            } ?: "Dispositivo"
+            val ip = campoJs(el, listOf("IPAddress", "IpAddress"))
+                ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value }
+            val interfaz = campoJs(el, listOf("InterfaceType",
+                "interfaceType"))?.lowercase()?.trim()
+            val banda = bandaExacta(interfaz)
+            val disp = Dispositivo(nombre, inferirTipo(nombreCrudo ?: ""),
+                banda, ip, activoExacto(campoJs(el, listOf("Active"))),
+                interfaz = interfaz,
+                ssid = when (banda) {
+                    "2.4 GHz" -> ssid24; "5 GHz" -> ssid5; else -> null
+                })
+            val mac = campoJs(el, listOf("MACAddress"))
+                ?.lowercase()?.takeIf { it.isNotBlank() }
+            val clave = mac ?: ip?.let { "$it|${nombre.lowercase()}" }
+                ?: campoJs(el, listOf("_oid")) ?: "indice-$indice"
+            val previo = porClave[clave]
+            if (previo == null || (disp.activo && !previo.activo))
+                porClave[clave] = disp
+        }
+        val lista = porClave.values.sortedWith(
+            compareByDescending<Dispositivo> { it.activo }
+                .thenBy { it.nombre.lowercase() })
+        val activos = lista.filter { it.activo }
+        val sinBanda = activos.count { it.banda == "Sin banda" }
+        val motivos = mutableListOf<String>()
+        if (sinBanda > 0) {
+            val interfaces = activos.filter { it.banda == "Sin banda" }
+                .map { d -> d.interfaz?.takeIf {
+                    it.matches(Regex("[a-z]{2,12}\\d{0,2}")) } ?: "otra" }
+                .groupingBy { it }.eachCount().entries
+                .joinToString(", ") { "${it.key}×${it.value}" }
+            motivos.add("$sinBanda activo(s) sin banda clasificada " +
+                "(interfaces: $interfaces); no se inventa su banda")
+        }
+        val noReconocidos = objetos.size - hosts.size
+        if (noReconocidos > 0)
+            motivos.add("$noReconocidos entrada(s) de device_cfg sin " +
+                "claves de host reconocidas")
+        return DispositivosJs(lista,
+            motivos.joinToString("; ").ifEmpty { null },
+            activos.count { it.banda == "2.4 GHz" },
+            activos.count { it.banda == "5 GHz" },
+            activos.count { it.banda == "Cable" },
+            ssid24, ssid5, sinBanda)
+    }
+
     fun dispositivosJs(html: String): DispositivosJs {
-        val ssidCrudo = asignacionJs(html, "wlan_ssid")
-        val ssid = ssidCrudo?.let { cadenasJs(it).firstOrNull { c -> c.isNotBlank() } }
+        val (ssid, ssid5) = ssidsWlan(html)
+        // 0.5.0: device_cfg es la lista real; devicelist (expresión
+        // vacía en el panel real) queda solo como respaldo.
+        dispositivosDeviceCfg(html, ssid, ssid5)?.let { return it }
         val crudo = asignacionJs(html, "devicelist")
             ?: return DispositivosJs(null,
-                "la página de dispositivos no entregó la lista (devicelist ausente)",
-                null, null, null, ssid)
+                "la página de dispositivos no entregó la lista " +
+                "(device_cfg y devicelist ausentes)",
+                null, null, null, ssid, ssid5)
         val elementos = elementosJs(crudo)
         val lista = mutableListOf<Dispositivo>()
         for (el in elementos) {
@@ -600,9 +737,9 @@ object Parser {
             }
         }
         if (lista.isEmpty()) return DispositivosJs(null,
-            "devicelist llegó (${elementos.size} elementos) pero su formato " +
-            "aún no se reconoce; falta evidencia de consola de esa página",
-            null, null, null, ssid)
+            "device_cfg no trajo hosts y devicelist llegó " +
+            "(${elementos.size} elementos) pero su formato aún no se reconoce",
+            null, null, null, ssid, ssid5)
         val activos = lista.filter { it.activo }
         // Banda sin clasificar (WiFi genérico) impide conteo por banda
         // seguro: se reporta total en la lista y tarjetas en construcción.
@@ -615,7 +752,8 @@ object Parser {
             if (sinBanda) null else activos.count { it.banda == "2.4 GHz" },
             if (sinBanda) null else activos.count { it.banda == "5 GHz" },
             if (sinBanda) null else activos.count { it.banda == "Cable" },
-            ssid)
+            ssid, ssid5,
+            if (sinBanda) activos.count { it.banda == "WiFi" } else 0)
     }
 
     /** Tipo de una variable JS para diagnóstico, sin su valor. */
@@ -635,10 +773,18 @@ object Parser {
         }
     }
 
-    /** Claves de primer nivel de un objeto JS, sin valores. */
+    /**
+     * Claves de un objeto JS, sin valores. Se descartan fragmentos
+     * cortos hexadecimales (f, b4, fe80...): en el diagnóstico 0.4.3
+     * eran pedazos de direcciones IPv6 dentro de cadenas, no claves,
+     * y no deben salir del teléfono ni como fragmentos.
+     */
     private fun clavesJs(objeto: String): List<String> =
         Regex("[\"']?([A-Za-z_]\\w{0,40})[\"']?\\s*:").findAll(objeto)
-            .map { it.groupValues[1] }.distinct().toList()
+            .map { it.groupValues[1] }
+            .filter { clave -> clave.length >= 3 &&
+                !(clave.length <= 5 && clave.all { it in "0123456789abcdefABCDEF" }) }
+            .distinct().toList()
 
     private fun conteoTipos(valores: List<String>): String =
         valores.groupingBy { tipoJs(it).substringBefore("[")
@@ -691,6 +837,10 @@ object Parser {
                         val elementos = elementosJs(crudo)
                         salida.add("Profunda $ruta devicelist elementos=" +
                             "${elementos.size} tipos: ${conteoTipos(elementos)}")
+                        if (tipoJs(crudo).startsWith("expresion"))
+                            salida.add("Profunda $ruta devicelist no es " +
+                                "la lista (expresión); la lista real es " +
+                                "device_cfg (0.5.0)")
                         val claves = elementos.filter { it.trim().startsWith("{") }
                             .flatMap { clavesJs(it) }
                         if (claves.isNotEmpty()) salida.add(
@@ -732,21 +882,71 @@ object Parser {
                                     } else "")
                         }
                     }
-                    "wlan_ssid", "device_cfg" -> {
+                    "device_cfg" -> {
+                        // 0.5.0: solo claves conocidas y conteos. Nada
+                        // de clavesJs sobre el crudo: los fragmentos
+                        // IPv6 de las cadenas se colaban como claves.
                         val elementos = elementosJs(crudo)
-                        if (elementos.isNotEmpty()) salida.add(
-                            "Profunda $ruta $nombre elementos=${elementos.size} " +
-                            "tipos: ${conteoTipos(elementos)}")
-                        val claves = clavesJs(crudo)
-                        if (claves.isNotEmpty()) salida.add(
-                            "Profunda $ruta $nombre claves: " +
-                            claves.joinToString(","))
-                        val ifaces = Regex("(?i)\\b(wlan[01]|wl[01]|eth\\d+|ssid[15])\\b")
-                            .findAll(crudo).map { it.groupValues[1].lowercase() }
-                            .groupingBy { it }.eachCount()
-                        if (ifaces.isNotEmpty()) salida.add(
-                            "Profunda $ruta $nombre interfaces: " +
-                            ifaces.entries.joinToString(", ") { "${it.key}×${it.value}" })
+                            .filter { it.trim().startsWith("{") }
+                        salida.add("Profunda $ruta device_cfg elementos=" +
+                            "${elementos.size} objetos")
+                        val conocidas = listOf("_oid", "HostName",
+                            "IPAddress", "MACAddress", "Active",
+                            "InterfaceType", "AddressSource",
+                            "LeaseTimeRemaining",
+                            "X_ALU_COM_LastActiveTime", "IPv6Address",
+                            "isIpv6AddressExist",
+                            "X_ALU_COM_NumberOfCurrentNATSession")
+                        val presentes = conocidas.mapNotNull { clave ->
+                            val n = elementos.count { el ->
+                                Regex("(?i)[\"']?" + Regex.escape(clave) +
+                                    "[\"']?\\s*[:=]").containsMatchIn(el) }
+                            if (n > 0) "$clave×$n" else null
+                        }
+                        if (presentes.isNotEmpty()) salida.add(
+                            "Profunda $ruta device_cfg claves conocidas: " +
+                            presentes.joinToString(", "))
+                        val disp = dispositivosDeviceCfg(html, null, null)
+                        if (disp?.lista != null) {
+                            val activos = disp.lista.count { it.activo }
+                            salida.add("Profunda $ruta device_cfg " +
+                                "reconocidos=${disp.lista.size} " +
+                                "activos=$activos (2.4 GHz ${disp.conteo24}, " +
+                                "5 GHz ${disp.conteo5}, cable " +
+                                "${disp.conteoCable}, sin banda " +
+                                "${disp.conteoSinBanda})")
+                            val interfaces = disp.lista.map { d ->
+                                d.interfaz?.takeIf {
+                                    it.matches(Regex("[a-z]{2,12}\\d{0,2}"))
+                                } ?: "otra" }
+                                .groupingBy { it }.eachCount()
+                            salida.add("Profunda $ruta device_cfg " +
+                                "interfaces: " + interfaces.entries
+                                    .joinToString(", ") { "${it.key}×${it.value}" })
+                        } else salida.add("Profunda $ruta device_cfg " +
+                            "sin hosts reconocidos")
+                        salida.add("Profunda $ruta device_cfg con nombre=" +
+                            elementos.count {
+                                campoJs(it, listOf("HostName")) != null } +
+                            ", con IP=" + elementos.count {
+                                campoJs(it, listOf("IPAddress")) != null } +
+                            ", con MAC=" + elementos.count {
+                                campoJs(it, listOf("MACAddress")) != null } +
+                            " (solo conteos, sin valores)")
+                    }
+                    "wlan_ssid" -> {
+                        val elementos = elementosJs(crudo)
+                        salida.add("Profunda $ruta wlan_ssid elementos=" +
+                            "${elementos.size} tipos: " +
+                            conteoTipos(elementos))
+                        val conSsid = elementos.count {
+                            campoJs(it, listOf("SSID")) != null }
+                        val conBssid = elementos.count {
+                            Regex("(?i)[\"']?BSSID[\"']?\\s*[:=]")
+                                .containsMatchIn(it) }
+                        salida.add("Profunda $ruta wlan_ssid con SSID=" +
+                            "$conSsid, con BSSID=$conBssid " +
+                            "(solo conteos, sin valores)")
                     }
                     "ethnum", "wlnum" -> {
                         val n = numerosJs(crudo).firstOrNull()
@@ -804,7 +1004,10 @@ object Parser {
                 ?: "en construcción") + " · " + pagina("/lan_status.cgi?wlan") +
                 (salud.dispositivosMotivo?.let { " · $it" } ?: ""),
             "Tarjeta Dispositivos: $activos activos de ${dispositivos.size} " +
-                "reconocidos · " + pagina("/lan_status.cgi?wlan"),
+                "reconocidos" +
+                (salud.conteoSinBanda?.takeIf { it > 0 }
+                    ?.let { " · $it sin banda" } ?: "") +
+                " · " + pagina("/lan_status.cgi?wlan"),
             "Tarjeta Equipo: " + (salud.modelo ?: "modelo sin dato") +
                 (salud.firmware?.let { " · firmware presente" } ?: "") +
                 " · " + pagina("/overview.cgi") + " (opcional)")
@@ -824,6 +1027,10 @@ object Parser {
                 "(\\s*[:=]\\s*)[^\\s,;\"']+").replace(t, "$1$2***")
             t = Regex("(?i)(serialnumber|serial|serie)(\\s*[:=]\\s*)[^\\s,;\"']+")
                 .replace(t, "$1$2***")
+            // SSID con valor asignado nunca sale; «wlan_ssid elementos»
+            // y «con SSID=3» (conteo) no se tocan.
+            t = Regex("(?i)(?<![\\w])ssid(\\s*[:=]\\s*)[\"'][^\"']*[\"']")
+                .replace(t, "SSID$1***")
             t
         }
 
@@ -889,7 +1096,8 @@ object Parser {
             totalDispositivosPanel = totalPanel,
             ssid24 = valorTras(lan, listOf("SSID 2.4 GHz", "SSID 2.4GHz", "Red 2.4 GHz"))
                 ?: dispJs?.ssid,
-            ssid5 = valorTras(lan, listOf("SSID 5 GHz", "SSID 5GHz", "Red 5 GHz")),
+            ssid5 = valorTras(lan, listOf("SSID 5 GHz", "SSID 5GHz", "Red 5 GHz"))
+                ?: dispJs?.ssid5,
             uptime = valorTras(wan, listOf("Tiempo de actividad")) ?: wanVars.uptime ?: base.uptime,
             temperaturaOptica = valorTras(gpon, listOf("Temperatura del Módulo Óptico", "Temperatura", "Temperature"))
                 ?.let { Regex("-?\\d+[.,]\\d+|-?\\d+").find(it)?.value?.plus(" °C") } ?: fibra.temperatura,
@@ -906,6 +1114,7 @@ object Parser {
             conteo24 = dispJs?.conteo24,
             conteo5 = dispJs?.conteo5,
             conteoCable = dispJs?.conteoCable,
+            conteoSinBanda = dispJs?.conteoSinBanda,
             dispositivosMotivo = dispJs?.motivo
                 ?: "la página de dispositivos no respondió en esta lectura",
             errores = fibra.errores ?: base.errores

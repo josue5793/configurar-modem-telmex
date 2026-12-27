@@ -603,33 +603,43 @@ class MainActivity : Activity() {
                 "dispositivos" + (ssid?.let { " · $it" } ?: "")
             else "en construcción · " + (s.dispositivosMotivo ?: "sin lectura segura"),
                 suave, 13f)))
-        contenedor.addView(fila(
-            tarjetaBanda("WI-FI 2.4 GHZ", s.conteo24, s.ssid24),
-            tarjetaBanda("WI-FI 5 GHZ", s.conteo5, s.ssid5)))
+        val tarjeta24 = tarjetaBanda("WI-FI 2.4 GHZ", s.conteo24, s.ssid24)
+        val tarjeta5 = tarjetaBanda("WI-FI 5 GHZ", s.conteo5, s.ssid5)
+        tarjeta24.setOnClickListener { pantallaDispositivos(lectura, demo, onActualizar) }
+        tarjeta5.setOnClickListener { pantallaDispositivos(lectura, demo, onActualizar) }
+        contenedor.addView(fila(tarjeta24, tarjeta5))
         val activos = lectura.dispositivos.count { it.activo }
-        val porBanda = listOf("5 GHz", "2.4 GHz", "Cable", "WiFi").mapNotNull { b ->
-            val n = lectura.dispositivos.count { it.banda == b && it.activo }
-            if (n > 0) "$b $n" else null
-        }.joinToString(" · ")
+        val porBanda = listOf("5 GHz", "2.4 GHz", "Cable", "Sin banda", "WiFi")
+            .mapNotNull { b ->
+                val n = lectura.dispositivos.count { it.banda == b && it.activo }
+                if (n > 0) "$b $n" else null
+            }.joinToString(" · ")
+        // Sección 3 (0.5.0): resumen en el dashboard y lista completa
+        // en su propia pantalla. 0 real de device_cfg no es
+        // «en construcción»: eso solo si no hubo conteo seguro.
+        val sinLecturaSegura = lectura.dispositivos.isEmpty() &&
+            s.conteo24 == null
         val vistas = mutableListOf<View>(texto(
-            if (lectura.dispositivos.isEmpty())
+            if (sinLecturaSegura)
                 "Dispositivos · en construcción"
             else "Dispositivos · $activos activos de ${lectura.dispositivos.size}" +
             (if (porBanda.isNotEmpty()) " · $porBanda" else ""), acento))
-        if (lectura.dispositivos.isEmpty()) vistas.add(texto(
+        if (sinLecturaSegura) vistas.add(texto(
             "En construcción: " + (s.dispositivosMotivo ?:
                 "no se reconoció la lista de dispositivos") + ".", suave))
-        for (d in lectura.dispositivos) {
-            vistas.add(texto(
-                (if (d.activo) "🟢 " else "⚪ ") + d.nombre + " · " + d.tipo + " · " + d.banda +
-                    (d.ip?.let { " · $it" } ?: "") +
-                    (d.ssid?.let { " · $it" } ?: "") + if (d.activo) "" else " · inactivo",
-                if (d.activo) texto else suave, 15f
-            ))
+        else {
+            if (s.dispositivosMotivo != null) vistas.add(texto(
+                s.dispositivosMotivo + ".", suave, 13f))
+            vistas.add(texto("Toca para ver la lista completa", suave, 13f))
         }
-        contenedor.addView(tarjeta(vistas))
+        val tarjetaDispositivos = tarjeta(vistas)
+        tarjetaDispositivos.setOnClickListener {
+            pantallaDispositivos(lectura, demo, onActualizar)
+        }
+        contenedor.addView(tarjetaDispositivos)
         contenedor.addView(fila(
-            tarjeta(listOf(texto("WiFi", texto, 15f), texto("en construcción", suave, 12f))),
+            tarjeta(listOf(texto("WiFi", texto, 15f),
+                texto("en Dispositivos ↑", suave, 12f))),
             tarjeta(listOf(texto("Control", texto, 15f), texto("en construcción", suave, 12f))),
             tarjeta(listOf(texto("Reiniciar", acento, 15f), texto("en Mantenimiento ↓", suave, 12f)))))
         contenedor.addView(texto("Equipo: " + (s.modelo ?: "Nokia G-1425G-A") +
@@ -644,6 +654,74 @@ class MainActivity : Activity() {
             val fecha = SimpleDateFormat("dd/MM HH:mm", Locale("es", "MX")).format(Date())
             store.guardarHistorial("$fecha · RX ${s.rxDbm?.let { "%.1f".format(it) } ?: "?"} dBm · $activos dispositivos activos")
         }
+    }
+
+    /**
+     * Sección 3 (0.5.0): Dispositivos y WiFi desde device_cfg.
+     * Nombre, IP y SSID solo se muestran aquí, en el teléfono de
+     * Josué; el diagnóstico copiable nunca los trae.
+     */
+    private fun pantallaDispositivos(lectura: Lectura, demo: Boolean,
+                                     onActualizar: (() -> Unit)?) {
+        val s = lectura.salud
+        raiz.removeAllViews()
+        raiz.addView(boton("← Volver al dashboard") { pantallaPrincipal() })
+        raiz.addView(titulo("Dispositivos y WiFi"))
+        if (demo) raiz.addView(texto("🧪 MODO DEMOSTRACIÓN — datos de ejemplo", Color.parseColor("#FBBF24")))
+        val fechaTxt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "MX"))
+            .format(Date(lectura.fechaEpochMs))
+        raiz.addView(texto(
+            if (lectura.desdeCache) "🗄️ Última lectura guardada · $fechaTxt"
+            else "Lectura de ahora · $fechaTxt", suave, 13f))
+        fun conteo(v: Int?) = v?.toString() ?: "—"
+        raiz.addView(fila(
+            tarjeta(listOf(
+                texto("WI-FI 2.4 GHZ", acento, 13f),
+                titulo(conteo(s.conteo24), 28f),
+                texto("activos" + (s.ssid24?.let { " · $it" } ?: ""), suave, 13f))),
+            tarjeta(listOf(
+                texto("WI-FI 5 GHZ", acento, 13f),
+                titulo(conteo(s.conteo5), 28f),
+                texto("activos" + (s.ssid5?.let { " · $it" } ?: ""), suave, 13f)))))
+        raiz.addView(fila(
+            tarjeta(listOf(
+                texto("CABLE", acento, 13f),
+                titulo(conteo(s.conteoCable), 24f),
+                texto("activos por Ethernet", suave, 13f))),
+            tarjeta(listOf(
+                texto("SIN BANDA", acento, 13f),
+                titulo(conteo(s.conteoSinBanda), 24f),
+                texto("activos sin clasificar", suave, 13f)))))
+        if (s.dispositivosMotivo != null) raiz.addView(tarjeta(listOf(
+            texto("Nota de la lectura", acento),
+            texto(s.dispositivosMotivo + ".", suave, 14f))))
+        val activos = lectura.dispositivos.filter { it.activo }
+        val inactivos = lectura.dispositivos.filter { !it.activo }
+        fun filaDispositivo(d: Dispositivo) = texto(
+            (if (d.activo) "🟢 " else "⚪ ") + d.nombre + " · " + d.tipo +
+                " · " + d.banda +
+                (d.interfaz?.let { " ($it)" } ?: "") +
+                (d.ip?.let { " · $it" } ?: "") +
+                (d.ssid?.let { " · $it" } ?: "") +
+                if (d.activo) "" else " · inactivo",
+            if (d.activo) texto else suave, 15f)
+        raiz.addView(tarjeta(
+            listOf(texto("Activos · ${activos.size}", acento)) +
+                if (activos.isEmpty()) listOf(texto(
+                    if (s.conteo24 == null)
+                        "En construcción: aún no hay lectura segura de dispositivos."
+                    else "Ningún dispositivo activo en esta lectura.", suave))
+                else activos.map { filaDispositivo(it) }))
+        if (inactivos.isNotEmpty()) raiz.addView(tarjeta(
+            listOf(texto("Inactivos o conocidos · ${inactivos.size}", acento)) +
+                inactivos.map { filaDispositivo(it) }))
+        raiz.addView(texto("Fuente: device_cfg de la página de " +
+            "dispositivos del panel, solo lectura. Nombre, IP y SSID " +
+            "solo se muestran en tu teléfono.", suave, 13f))
+        if (onActualizar != null) raiz.addView(boton("Actualizar lectura") {
+            autoConectar = true; pantallaPrincipal()
+        })
+        raiz.addView(boton("Copiar diagnóstico para Lalo") { copiarDiagnostico() })
     }
 
     /** Sección 2 (0.4.0): Internet/WAN desde variables del panel. */

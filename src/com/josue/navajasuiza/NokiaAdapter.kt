@@ -249,41 +249,67 @@ class NokiaG1425GAdapter : ModemAdapter {
      */
     fun reiniciar(host: String, usuario: String, contrasena: String): ResultadoReinicio {
         val base = "http://$host"
+        // Diagnóstico del intento, sanitizado al salir: solo pasos,
+        // códigos y nombres de campos; nunca valores ni credenciales.
+        diagnostico.add("Reinicio solicitado desde Mantenimiento tras " +
+            "confirmación reforzada en dos pasos de Josué (0.5.0).")
         return try {
             progreso("Abriendo sesión para mantenimiento…")
             val (_, inicio) = pedir("$base/")
             if (!Parser.pareceAutenticado(inicio) && !autenticar(base, usuario, contrasena, inicio))
-                return ResultadoReinicio.Error("No se pudo abrir sesión; no se envió ningún reinicio.", diagnostico.toList())
+                return ResultadoReinicio.Error("No se pudo abrir sesión; no se envió ningún reinicio.", Parser.sanitizarDiagnostico(diagnostico))
             progreso("Capturando el formulario de reinicio…")
             val (codigoForm, pagina) = pedir("$base/reboot.cgi")
             if (codigoForm !in 200..299 || Parser.pareceLogin(pagina))
-                return ResultadoReinicio.Error("El panel no entregó la página de reinicio (HTTP $codigoForm); no se envió nada.", diagnostico.toList())
+                return ResultadoReinicio.Error("El panel no entregó la página de reinicio (HTTP $codigoForm); no se envió nada.", Parser.sanitizarDiagnostico(diagnostico))
             val form = Parser.formularioReinicio(pagina)
                 ?: return ResultadoReinicio.Error("No se reconoció el formulario de reinicio; no se envió nada. Copia el diagnóstico para Lalo.",
-                    diagnostico + Parser.estructura(mapOf("/reboot.cgi" to pagina)))
+                    Parser.sanitizarDiagnostico(diagnostico + Parser.estructura(mapOf("/reboot.cgi" to pagina))))
             diagnostico.add("Formulario reinicio capturado: destino=${form.accion}, método=${form.metodo}, campos=${form.campos.keys}")
             progreso("Enviando reinicio (un solo envío)…")
             val destino = absoluta(base, form.accion)
             val (codigo, _) = if (form.metodo == "GET" && form.campos.isEmpty()) pedir(destino)
                 else pedir(destino, form.campos)
             diagnostico.add("Reinicio enviado una vez: HTTP $codigo. Esperando a que el panel vuelva…")
-            val limite = System.currentTimeMillis() + 240_000
+            // Verificación de regreso: se espera a que el panel deje
+            // de responder y vuelva; responder al instante no prueba
+            // el reinicio. Si nunca cae en 60 s, se reporta incierto
+            // y no se reenvía nada a ciegas.
+            val inicioEspera = System.currentTimeMillis()
+            val limite = inicioEspera + 240_000
             var intento = 0
+            var vioCaida = false
             while (System.currentTimeMillis() < limite && !cancelado) {
                 Thread.sleep(5000); intento++
-                progreso("Esperando al módem… ${intento * 5} s")
-                val vuelve = runCatching {
+                val segundos = (System.currentTimeMillis() - inicioEspera) / 1000
+                progreso("Esperando al módem… $segundos s")
+                val responde = runCatching {
                     val (c, html) = pedir("$base/", registrar = false)
                     c in 200..299 && html.isNotBlank()
                 }.getOrDefault(false)
-                if (vuelve) {
-                    diagnostico.add("Panel respondió de nuevo tras ~${intento * 5} s.")
-                    return ResultadoReinicio.Ok("El módem se reinició y el panel ya responde. Toca «Conectar y revisar» para ver el tablero.", diagnostico.toList())
+                if (!responde && !vioCaida) {
+                    vioCaida = true
+                    diagnostico.add("El panel dejó de responder tras " +
+                        "~$segundos s (reiniciando).")
+                }
+                if (responde && vioCaida) {
+                    diagnostico.add("Panel respondió de nuevo tras " +
+                        "~$segundos s.")
+                    return ResultadoReinicio.Ok("El módem se reinició y el panel ya responde. Toca «Conectar y revisar» para ver el tablero.",
+                        Parser.sanitizarDiagnostico(diagnostico))
+                }
+                if (responde && !vioCaida && segundos >= 60) {
+                    diagnostico.add("El panel nunca dejó de responder " +
+                        "en 60 s: no se confirma que haya reiniciado.")
+                    return ResultadoReinicio.Error("Se envió el reinicio una vez, pero el panel nunca dejó de responder: no se confirma el reinicio. No lo reenvíes a ciegas; copia el diagnóstico para Lalo.",
+                        Parser.sanitizarDiagnostico(diagnostico))
                 }
             }
-            ResultadoReinicio.Error("Se envió el reinicio una vez, pero el panel no respondió en 4 minutos. Revisa las luces del módem y tu WiFi; no reenvíes el reinicio a ciegas.", diagnostico.toList())
+            ResultadoReinicio.Error("Se envió el reinicio una vez, pero el panel no respondió en 4 minutos. Revisa las luces del módem y tu WiFi; no reenvíes el reinicio a ciegas.",
+                Parser.sanitizarDiagnostico(diagnostico))
         } catch (e: Exception) {
-            ResultadoReinicio.Error("No se completó el reinicio: ${e.message}. Si el módem está reiniciando, espera unos minutos.", diagnostico.toList())
+            ResultadoReinicio.Error("No se completó el reinicio: ${e.message}. Si el módem está reiniciando, espera unos minutos.",
+                Parser.sanitizarDiagnostico(diagnostico))
         }
     }
 
@@ -414,11 +440,14 @@ class NokiaG1425GAdapter : ModemAdapter {
                 ?: Parser.dispositivos(
                     listOfNotNull(utiles[rutaDispositivos], utiles["/overview.cgi"]))
             // Registro sanitizado: conteos y semáforo, sin IP/MAC/SSID.
+            val activosDisp = dispositivos.filter { it.activo }
             diagnostico.add("Lectura Fase 2: páginas útiles ${utiles.size}, " +
-                "dispositivos ${dispositivos.size} " +
-                "(2.4 GHz ${dispositivos.count { it.banda == "2.4 GHz" }}, " +
-                "5 GHz ${dispositivos.count { it.banda == "5 GHz" }}, " +
-                "cable ${dispositivos.count { it.banda == "Cable" }}), " +
+                "dispositivos ${dispositivos.size} reconocidos, " +
+                "${activosDisp.size} activos " +
+                "(2.4 GHz ${activosDisp.count { it.banda == "2.4 GHz" }}, " +
+                "5 GHz ${activosDisp.count { it.banda == "5 GHz" }}, " +
+                "cable ${activosDisp.count { it.banda == "Cable" }}, " +
+                "sin banda ${activosDisp.count { it.banda == "Sin banda" || it.banda == "WiFi" }}), " +
                 "RX ${salud.rxDbm?.let { "%.1f dBm".format(it) } ?: "sin dato"}, " +
                 "WAN ${salud.wanEstado ?: "sin dato"}.")
             diagnostico.addAll(resumenPagina.values)
@@ -450,7 +479,9 @@ object Demo {
     fun lectura(): Lectura = Lectura(
         Salud(true, -16.6, 2.3, "7 días, 6 h", "5 h 28 min", null, "G-1425G-A",
             temperaturaOptica = "45.0 °C", umbralInferiorDbm = -28.0,
-            umbralSuperiorDbm = -8.0, corrienteLaserUa = "12000", voltajeOpticoUv = "3300000"),
+            umbralSuperiorDbm = -8.0, corrienteLaserUa = "12000", voltajeOpticoUv = "3300000",
+            ssid24 = "RedEjemplo24", ssid5 = "RedEjemplo5",
+            conteo24 = 1, conteo5 = 2, conteoCable = 1, conteoSinBanda = 0),
         listOf(
             Dispositivo("Telefono-Ejemplo", "Teléfono", "5 GHz", "192.168.1.120", true),
             Dispositivo("TV-Ejemplo", "Televisión", "5 GHz", "192.168.1.121", true),
