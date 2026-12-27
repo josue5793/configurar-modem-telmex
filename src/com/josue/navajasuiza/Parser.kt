@@ -481,52 +481,137 @@ object Parser {
                               val conteo24: Int?, val conteo5: Int?,
                               val conteoCable: Int?, val ssid: String?)
 
+    // 0.4.2: elementos de primer nivel de devicelist en sus formas
+    // posibles (objetos, arreglos posicionales, cadenas con
+    // separadores u objeto-mapa), sin exigir una sola forma.
+    private fun elementosJs(crudo: String): List<String> {
+        val t = crudo.trim()
+        return when {
+            t.startsWith("[") -> tokensArregloJs(t).filter { it.isNotBlank() }
+            t.startsWith("{") -> {
+                // Objeto-mapa: valores de primer nivel que sean objeto/arreglo
+                val interior = t.removePrefix("{").removeSuffix("}")
+                val partes = mutableListOf<String>(); val actual = StringBuilder()
+                var nivel = 0; var comilla: Char? = null
+                for (c in interior) {
+                    if (comilla != null) { actual.append(c); if (c == comilla) comilla = null }
+                    else when (c) {
+                        '"', '\'' -> { comilla = c; actual.append(c) }
+                        '[', '{', '(' -> { nivel++; actual.append(c) }
+                        ']', '}', ')' -> { nivel--; actual.append(c) }
+                        ',' -> if (nivel == 0) { partes.add(actual.toString()); actual.clear() }
+                               else actual.append(c)
+                        else -> actual.append(c)
+                    }
+                }
+                if (actual.isNotBlank()) partes.add(actual.toString())
+                val valores = partes.map { it.substringAfter(":", it).trim() }
+                if (valores.any { it.startsWith("{") || it.startsWith("[") }) valores
+                else listOf(t) // un solo dispositivo como objeto
+            }
+            t.startsWith("\"") || t.startsWith("'") ->
+                cadenasJs(t).flatMap { it.split(Regex("[;\\n]")) }
+                    .map { it.trim() }.filter { it.isNotEmpty() }
+            else -> emptyList()
+        }
+    }
+
+    private fun bandaDe(interfaz: String?, tipoConexion: String): String {
+        val i = interfaz?.lowercase()?.trim() ?: ""
+        val tc = tipoConexion.lowercase()
+        return when {
+            i in listOf("wlan1", "wl1", "wlan5", "ssid5") || i.contains("5ghz") ||
+                i.contains("5_ghz") || tc.contains("5 ghz") || tc.contains("5ghz") ||
+                tc.contains("802.11ac") -> "5 GHz"
+            i in listOf("wlan0", "wl0", "wlan2", "ssid1", "ssid2") || i.contains("2.4") ||
+                tc.contains("2.4") || tc.contains("802.11b") || tc.contains("802.11g") -> "2.4 GHz"
+            i.startsWith("eth") || i.startsWith("lan") && i.any { it.isDigit() } ||
+                tc.contains("ethernet") || tc.contains("cable") -> "Cable"
+            i.startsWith("wlan") || i.startsWith("wl") || tc.contains("wifi") ||
+                tc.contains("wi-fi") || tc.contains("wireless") -> "WiFi"
+            else -> "WiFi"
+        }
+    }
+
+    private fun activoDe(estado: String?): Boolean =
+        estado?.lowercase()?.trim() !in listOf("0", "false", "inactive", "inactivo",
+            "disconnected", "desconectado", "offline", "down")
+
     fun dispositivosJs(html: String): DispositivosJs {
         val ssidCrudo = asignacionJs(html, "wlan_ssid")
         val ssid = ssidCrudo?.let { cadenasJs(it).firstOrNull { c -> c.isNotBlank() } }
         val crudo = asignacionJs(html, "devicelist")
             ?: return DispositivosJs(null,
-                "la página de dispositivos no entregó la lista (devicelist)",
+                "la página de dispositivos no entregó la lista (devicelist ausente)",
                 null, null, null, ssid)
-        val objetos = Regex("(?s)\\{[^{}]*\\}").findAll(crudo)
-            .map { it.value }.toList()
+        val elementos = elementosJs(crudo)
         val lista = mutableListOf<Dispositivo>()
-        for (obj in objetos) {
-            val nombre = campoJs(obj, listOf("DeviceName", "deviceName", "HostName",
-                "hostName", "Name", "name"))?.takeIf { it.isNotBlank() } ?: continue
-            val ip = campoJs(obj, listOf("IPAddress", "ipAddress", "IP", "ip"))
-                ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value }
-            val interfaz = campoJs(obj, listOf("src_intf", "source_interface",
-                "Interface", "interface", "IfName", "ifName"))?.lowercase()
-            val tipoConexion = campoJs(obj, listOf("ConnectionType", "Type", "type"))
-                ?.lowercase() ?: ""
-            val banda = when {
-                interfaz == "wlan1" || interfaz?.contains("ssid5") == true ||
-                    tipoConexion.contains("5") -> "5 GHz"
-                interfaz == "wlan0" || interfaz?.contains("ssid1") == true ||
-                    tipoConexion.contains("2.4") -> "2.4 GHz"
-                interfaz?.startsWith("eth") == true ||
-                    tipoConexion.contains("ethernet") ||
-                    tipoConexion.contains("cable") -> "Cable"
-                interfaz?.startsWith("wlan") == true -> "WiFi"
-                else -> "WiFi"
+        for (el in elementos) {
+            val t = el.trim()
+            if (t.startsWith("{")) {
+                val nombre = campoJs(t, listOf("DeviceName", "deviceName", "HostName",
+                    "hostName", "Hostname", "Name", "name", "Alias", "alias"))
+                    ?.takeIf { it.isNotBlank() }
+                val ip = campoJs(t, listOf("IPAddress", "ipAddress", "IpAddress",
+                    "IPAddr", "ipAddr", "IP", "ip"))
+                    ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value }
+                val interfaz = campoJs(t, listOf("src_intf", "srcIntf",
+                    "source_interface", "SourceInterface", "Interface",
+                    "interface", "InterfaceName", "interfaceName", "IfName",
+                    "ifName", "AccessPoint", "accessPoint", "SSIDIndex",
+                    "ssidIndex", "ConnectionInterface"))?.lowercase()
+                val tipoConexion = campoJs(t, listOf("ConnectionType",
+                    "connectionType", "ConnType", "Type", "type", "Band",
+                    "band", "Radio", "radio"))?.lowercase() ?: ""
+                // Sin nombre pero con IP/interfaz también es dispositivo;
+                // el nombre se muestra genérico, no se inventa identidad.
+                if (nombre == null && ip == null && interfaz == null) continue
+                val estado = campoJs(t, listOf("Status", "status", "Active",
+                    "active", "State", "state", "Online", "online"))
+                lista.add(Dispositivo(nombre ?: "Dispositivo", inferirTipo(nombre ?: ""),
+                    bandaDe(interfaz, tipoConexion), ip, activoDe(estado),
+                    interfaz = interfaz, ssid = ssid))
+            } else {
+                // Arreglo posicional o cadena con separadores: se acepta
+                // solo con interfaz wlan/eth reconocible o IP, para no
+                // contar basura como dispositivos.
+                val tokens = if (t.startsWith("[")) tokensArregloJs(t)
+                    .map { it.trim().trim('"', '\'') }
+                else t.trim('"', '\'').split(Regex("[,|\\t]")).map { it.trim() }
+                val interfaz = tokens.firstOrNull {
+                    it.lowercase() in listOf("wlan0", "wlan1", "wl0", "wl1",
+                        "ssid1", "ssid5") || it.lowercase().matches(Regex("eth\\d+"))
+                }?.lowercase()
+                val ip = tokens.firstNotNullOfOrNull {
+                    Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$").find(it)?.value }
+                if (interfaz == null && ip == null) continue
+                val mac = Regex("(?i)^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$")
+                val nombre = tokens.filter { tok ->
+                    tok.isNotBlank() && tok.lowercase() != interfaz && tok != ip &&
+                    !mac.matches(tok) && tok.lowercase() !in listOf(
+                        "active", "inactive", "connected", "disconnected",
+                        "ethernet", "wifi", "wireless", "1", "0", "true", "false")
+                }.maxByOrNull { it.length } ?: "Dispositivo"
+                val estado = tokens.firstOrNull { it.lowercase() in listOf(
+                    "active", "inactive", "connected", "disconnected", "online", "offline") }
+                lista.add(Dispositivo(nombre, inferirTipo(nombre),
+                    bandaDe(interfaz, tokens.joinToString(" ")), ip,
+                    activoDe(estado), interfaz = interfaz, ssid = ssid))
             }
-            val estado = campoJs(obj, listOf("Status", "status", "Active", "active"))
-                ?.lowercase()
-            val activo = estado !in listOf("0", "false", "inactive", "inactivo",
-                "disconnected", "desconectado", "offline")
-            lista.add(Dispositivo(nombre, inferirTipo(nombre), banda, ip, activo,
-                interfaz = interfaz, ssid = ssid))
         }
         if (lista.isEmpty()) return DispositivosJs(null,
-            "devicelist llegó pero su formato aún no se reconoce; falta " +
-            "evidencia de consola de esa página", null, null, null, ssid)
+            "devicelist llegó (${elementos.size} elementos) pero su formato " +
+            "aún no se reconoce; falta evidencia de consola de esa página",
+            null, null, null, ssid)
         val activos = lista.filter { it.activo }
         // Banda sin clasificar (WiFi genérico) impide conteo por banda
         // seguro: se reporta total en la lista y tarjetas en construcción.
         val sinBanda = activos.any { it.banda == "WiFi" }
+        val interfaces = activos.groupingBy { it.interfaz ?: "sin interfaz" }
+            .eachCount().entries.joinToString(", ") { "${it.key}×${it.value}" }
         return DispositivosJs(lista, if (sinBanda)
-            "dispositivos leídos, banda aún sin clasificar" else null,
+            "dispositivos leídos (${activos.size} activos), banda aún sin " +
+            "clasificar; interfaces vistas: $interfaces" else null,
             if (sinBanda) null else activos.count { it.banda == "2.4 GHz" },
             if (sinBanda) null else activos.count { it.banda == "5 GHz" },
             if (sinBanda) null else activos.count { it.banda == "Cable" },
@@ -538,17 +623,209 @@ object Parser {
         val v = valor.trim()
         return when {
             v.startsWith("function") -> "funcion"
-            v.startsWith("[") -> "arreglo[" +
-                v.removeSurrounding("[", "]").split(",").count { it.isNotBlank() } + "]"
-            v.startsWith("{") -> "objeto{" + Regex("[\"']?([A-Za-z_]\\w{1,40})[\"']?\\s*:")
-                .findAll(v).map { it.groupValues[1] }.distinct().take(20)
+            v.startsWith("[") -> "arreglo[" + tokensArregloJs(v).size + "]"
+            v.startsWith("{") -> "objeto{" + clavesJs(v).take(30)
                 .joinToString(",") + "}"
-            v.startsWith("\"") || v.startsWith("'") -> "cadena"
+            v.startsWith("\"") || v.startsWith("'") ->
+                "cadena(" + v.trim('"', '\'').length + ")"
             v.matches(Regex("-?\\d+(?:[.,]\\d+)?")) -> "numero"
-            v.contains("(") -> "expresion"
-            else -> "otro"
+            v == "true" || v == "false" -> "booleano"
+            v.contains("(") -> "expresion(" + v.length + ")"
+            else -> "otro(" + v.length + ")"
         }
     }
+
+    /** Claves de primer nivel de un objeto JS, sin valores. */
+    private fun clavesJs(objeto: String): List<String> =
+        Regex("[\"']?([A-Za-z_]\\w{0,40})[\"']?\\s*:").findAll(objeto)
+            .map { it.groupValues[1] }.distinct().toList()
+
+    private fun conteoTipos(valores: List<String>): String =
+        valores.groupingBy { tipoJs(it).substringBefore("[")
+            .substringBefore("{").substringBefore("(") }
+            .eachCount().entries.joinToString(", ") { "${it.key}×${it.value}" }
+            .ifEmpty { "ninguno" }
+
+    /** Categoría segura de un token WAN, sin revelar su valor. */
+    private fun categoriaTokenWan(token: String): String {
+        val t = token.trim().trim('"', '\'')
+        val baja = t.lowercase()
+        return when {
+            t.isEmpty() -> "vacio"
+            baja in listOf("connected", "conectado", "activo", "active") -> "estado-conectado"
+            baja in listOf("disconnected", "desconectado", "inactivo") -> "estado-desconectado"
+            baja == "pppoe" -> "PPPoE"
+            baja == "dhcp" -> "DHCP"
+            Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$").matches(t) -> when {
+                t.startsWith("192.168.") || t.startsWith("10.") ||
+                    t.startsWith("172.") -> "IP-privada"
+                t == "255.255.255.0" || t.startsWith("255.") -> "mascara"
+                else -> "IP-publica"
+            }
+            Regex("(?i)[0-9a-f]{2}([:-][0-9a-f]{2}){5}").matches(t) -> "MAC"
+            baja.contains("hora") || baja.contains("minuto") ||
+                Regex("^\\d+:\\d{2}(:\\d{2})?$").matches(t) -> "tiempo"
+            t.startsWith("{") -> "objeto"
+            t.startsWith("[") -> "arreglo"
+            t.matches(Regex("-?\\d+(?:[.,]\\d+)?")) -> "numero"
+            else -> "cadena(" + t.length + ")"
+        }
+    }
+
+    /**
+     * Estructura profunda sanitizada de las variables clave (0.4.2):
+     * conteos, claves, tipos, longitudes e interfaces wlan0/wlan1/eth.
+     * Nunca nombres, IP, MAC, SSID, serie ni valores de cadena.
+     */
+    fun estructuraProfunda(paginas: Map<String, String>): List<String> {
+        val salida = mutableListOf<String>()
+        for ((ruta, html) in paginas) {
+            for (nombre in listOf("devicelist", "wlan_ssid", "device_cfg",
+                "ethnum", "wlnum", "wan_conns", "uplink_status",
+                "gpon_status", "DeviceStatus", "WanStatus", "device_info",
+                "NetTopologyNum", "DevicesCartb", "NetTopologyCartb")) {
+                val crudo = asignacionJs(html, nombre) ?: continue
+                salida.add("Profunda $ruta $nombre: ${tipoJs(crudo)}")
+                when (nombre) {
+                    "devicelist" -> {
+                        val elementos = elementosJs(crudo)
+                        salida.add("Profunda $ruta devicelist elementos=" +
+                            "${elementos.size} tipos: ${conteoTipos(elementos)}")
+                        val claves = elementos.filter { it.trim().startsWith("{") }
+                            .flatMap { clavesJs(it) }
+                        if (claves.isNotEmpty()) salida.add(
+                            "Profunda $ruta devicelist claves: " +
+                            claves.groupingBy { it }.eachCount().entries
+                                .joinToString(", ") { "${it.key}×${it.value}" })
+                        val interfaces = elementos.mapNotNull { el ->
+                            campoJs(el, listOf("src_intf", "source_interface",
+                                "Interface", "interface", "InterfaceName",
+                                "IfName", "ifName", "AccessPoint"))
+                                ?.lowercase()?.takeIf {
+                                    it.matches(Regex("(wlan|wl|eth|lan|ssid)\\d+")) }
+                                ?: Regex("(?i)\\b(wlan[01]|wl[01]|eth\\d+|ssid[15])\\b")
+                                    .find(el)?.groupValues?.get(1)?.lowercase()
+                        }
+                        salida.add("Profunda $ruta devicelist interfaces: " +
+                            interfaces.groupingBy { it }.eachCount().entries
+                                .joinToString(", ") { "${it.key}×${it.value}" }
+                                .ifEmpty { "ninguna reconocible" })
+                        val conNombre = elementos.count {
+                            campoJs(it, listOf("DeviceName", "HostName", "Name",
+                                "name", "Alias")) != null }
+                        val conIp = elementos.count {
+                            Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").containsMatchIn(it) }
+                        val conMac = elementos.count {
+                            Regex("(?i)[0-9a-f]{2}([:-][0-9a-f]{2}){5}")
+                                .containsMatchIn(it) }
+                        salida.add("Profunda $ruta devicelist con nombre=" +
+                            "$conNombre, con IP=$conIp, con MAC=$conMac " +
+                            "(solo conteos, sin valores)")
+                        elementos.take(3).forEachIndexed { i, el ->
+                            salida.add("Profunda $ruta devicelist[$i]: " +
+                                tipoJs(el) + if (el.trim().startsWith("{"))
+                                    " claves:tipo=" + clavesJs(el).joinToString(",") { k ->
+                                        k + ":" + (campoJs(el, listOf(k))
+                                            ?.let { v -> tipoJs("\"" + v + "\"")
+                                                .replace("cadena", "valor") }
+                                            ?: "presente")
+                                    } else "")
+                        }
+                    }
+                    "wlan_ssid", "device_cfg" -> {
+                        val elementos = elementosJs(crudo)
+                        if (elementos.isNotEmpty()) salida.add(
+                            "Profunda $ruta $nombre elementos=${elementos.size} " +
+                            "tipos: ${conteoTipos(elementos)}")
+                        val claves = clavesJs(crudo)
+                        if (claves.isNotEmpty()) salida.add(
+                            "Profunda $ruta $nombre claves: " +
+                            claves.joinToString(","))
+                        val ifaces = Regex("(?i)\\b(wlan[01]|wl[01]|eth\\d+|ssid[15])\\b")
+                            .findAll(crudo).map { it.groupValues[1].lowercase() }
+                            .groupingBy { it }.eachCount()
+                        if (ifaces.isNotEmpty()) salida.add(
+                            "Profunda $ruta $nombre interfaces: " +
+                            ifaces.entries.joinToString(", ") { "${it.key}×${it.value}" })
+                    }
+                    "ethnum", "wlnum" -> {
+                        val n = numerosJs(crudo).firstOrNull()
+                        salida.add("Profunda $ruta $nombre valor=" +
+                            if (n != null && n in 0.0..500.0 && n % 1.0 == 0.0)
+                                n.toInt().toString() + " (conteo)"
+                            else "no numérico pequeño")
+                    }
+                    "wan_conns" -> {
+                        val tokens = tokensArregloJs(crudo)
+                        salida.add("Profunda $ruta wan_conns tokens=${tokens.size} " +
+                            "categorías por posición: " + tokens.mapIndexed { i, t ->
+                                "$i:${categoriaTokenWan(t)}" }.joinToString(", "))
+                    }
+                    "uplink_status" -> {
+                        val cs = campoJs(crudo, listOf("ConnectionStat",
+                            "connectionStat", "ConnectionStatus"))
+                        salida.add("Profunda $ruta uplink_status ConnectionStat=" +
+                            when (estadoWanDe(cs).second) {
+                                true -> "conectado"; false -> "desconectado"
+                                null -> if (cs == null) "ausente" else "otro" })
+                    }
+                }
+            }
+        }
+        return salida
+    }
+
+    /**
+     * Estado por tarjeta para el diagnóstico (0.4.2): qué muestra cada
+     * tarjeta y por qué quedó sin dato o en construcción.
+     */
+    fun estadoTarjetas(salud: Salud, dispositivos: List<Dispositivo>,
+                       paginasUtiles: Set<String>,
+                       fallos: Map<String, String>): List<String> {
+        fun pagina(ruta: String): String = when {
+            ruta in paginasUtiles -> "página útil"
+            fallos[ruta] != null -> "página falló (${fallos[ruta]})"
+            else -> "página no llegó"
+        }
+        val activos = dispositivos.count { it.activo }
+        return listOf(
+            "Tarjeta Fibra: " + (salud.rxDbm?.let { "RX %.1f dBm".format(it) }
+                ?: "sin dato") + " · " + pagina("/wan_status.cgi?gpon") +
+                if (salud.rxDbm == null && "/wan_status.cgi?gpon" in paginasUtiles)
+                    " · RXPower no reconocido en gpon_status" else "",
+            "Tarjeta Internet: " + when (salud.internetOk) {
+                true -> "Conectado"; false -> "Sin conexión"; null -> "sin dato" } +
+                (salud.wanTipo?.let { " · $it" } ?: "") + " · " +
+                pagina("/show_wan_status.cgi?ipv4"),
+            "Tarjeta WiFi 2.4 GHz: " + (salud.conteo24?.toString()
+                ?: "en construcción") + " · " + pagina("/lan_status.cgi?wlan") +
+                (salud.dispositivosMotivo?.let { " · $it" } ?: ""),
+            "Tarjeta WiFi 5 GHz: " + (salud.conteo5?.toString()
+                ?: "en construcción") + " · " + pagina("/lan_status.cgi?wlan") +
+                (salud.dispositivosMotivo?.let { " · $it" } ?: ""),
+            "Tarjeta Dispositivos: $activos activos de ${dispositivos.size} " +
+                "reconocidos · " + pagina("/lan_status.cgi?wlan"),
+            "Tarjeta Equipo: " + (salud.modelo ?: "modelo sin dato") +
+                (salud.firmware?.let { " · firmware presente" } ?: "") +
+                " · " + pagina("/overview.cgi") + " (opcional)")
+    }
+
+    /**
+     * Redacción final del diagnóstico antes de copiarlo (0.4.2):
+     * IP, MAC, serie y valores de password/token/nonce nunca salen.
+     */
+    fun sanitizarDiagnostico(lineas: List<String>): List<String> =
+        lineas.map { linea ->
+            var t = linea
+            t = Regex("(?i)\\b[0-9a-f]{2}([:-][0-9a-f]{2}){5}\\b")
+                .replace(t, "[MAC]")
+            t = Regex("\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b").replace(t, "[IP]")
+            t = Regex("(?i)(password|passwd|pswd|token|nonce|csrf_token|sid)" +
+                "(\\s*[:=]\\s*)[^\\s,;\"']+").replace(t, "$1$2***")
+            t = Regex("(?i)(serialnumber|serial|serie)(\\s*[:=]\\s*)[^\\s,;\"']+")
+                .replace(t, "$1$2***")
+            t
+        }
 
     /**
      * Tablero Fase 2: cada página aporta lo suyo.
@@ -642,29 +919,43 @@ object Parser {
      */
     fun estructura(paginas: Map<String, String>): List<String> {
         val salida = mutableListOf<String>()
+        val clave = listOf("gpon_status", "rxsignal", "txsignal", "rxPowLow",
+            "rxPowUp", "wan_conns", "uplink_status", "bras_info",
+            "devicelist", "wlan_ssid", "device_cfg", "ethnum", "wlnum",
+            "DeviceStatus", "WanStatus", "device_info", "get_Nokia_WIFI",
+            "NetTopologyNum", "DevicesCartb", "NetTopologyCartb")
         for ((ruta, html) in paginas) {
+            // Etiquetas solo de primera celda de cada fila y sin
+            // fragmentos de plantilla: reduce nombres de dispositivos.
             val etiquetas = linkedSetOf<String>()
-            Regex("(?is)<t[dh][^>]*>(.*?)</t[dh]>").findAll(html).forEach { m ->
-                val t = textoPlano(m.groupValues[1]).trim()
-                if (t.length in 2..60 && !t.any { it.isDigit() } &&
-                    !t.contains("@") && etiquetas.size < 70) etiquetas.add(t)
+            Regex("(?is)<tr[^>]*>(.*?)</tr>").findAll(html).forEach { fila ->
+                Regex("(?is)<t[dh][^>]*>(.*?)</t[dh]>").find(fila.groupValues[1])
+                    ?.let { m ->
+                        val t = textoPlano(m.groupValues[1]).trim()
+                        if (t.length in 2..60 && !t.any { it.isDigit() } &&
+                            !t.contains("@") && !t.contains("+") &&
+                            !t.contains("\"") && !t.contains("=") &&
+                            etiquetas.size < 70) etiquetas.add(t)
+                    }
             }
-            Regex("(?is)<title[^>]*>(.*?)</title>").find(html)?.let {
-                etiquetas.add("TITLE: " + textoPlano(it.groupValues[1]).take(60))
+            salida.add("Estructura $ruta (${html.length} caracteres): etiquetas=" +
+                etiquetas.joinToString(" | ").ifEmpty { "(ninguna en HTML crudo)" })
+            val vars = Regex("(?i)\\bvar\\s+([A-Za-z_]\\w{1,40})").findAll(html)
+                .map { it.groupValues[1] }.distinct().take(60).toList()
+            if (vars.isNotEmpty()) {
+                val conTipo = vars.map { n ->
+                    n + ":" + (asignacionJs(html, n)?.let { tipoJs(it) } ?: "?") }
+                conTipo.chunked(12).forEach { trozo ->
+                    salida.add("Estructura $ruta vars JS: " + trozo.joinToString(", "))
+                }
             }
-            val vars = Regex("(?i)\\bvar\\s+([A-Za-z_]\\w{2,40})").findAll(html)
-                .map { it.groupValues[1] }.distinct().take(40).toList()
-            salida.add("Estructura $ruta (${html.length} bytes): etiquetas=" +
-                etiquetas.joinToString(" | "))
-            if (vars.isNotEmpty()) salida.add("Estructura $ruta vars JS: " + vars.joinToString(", "))
-            // 0.3.3: nombre:tipo de las variables que importan, sin valores
-            val clave = listOf("gpon_status", "rxsignal", "txsignal", "rxPowLow",
-                "rxPowUp", "wan_conns", "uplink_status", "bras_info",
-                "devicelist", "wlan_ssid", "device_cfg", "ethnum", "wlnum")
-                .mapNotNull { n -> asignacionJs(html, n)?.let { "$n:${tipoJs(it)}" } }
-            if (clave.isNotEmpty())
-                salida.add("Estructura $ruta vars clave: " + clave.joinToString(", "))
+            val presentes = clave.filter { asignacionJs(html, it) != null }
+            val ausentes = clave.filter { it !in presentes }
+            salida.add("Estructura $ruta vars clave presentes: " +
+                presentes.joinToString(", ").ifEmpty { "ninguna" } +
+                " · ausentes: " + ausentes.joinToString(", "))
         }
+        salida.addAll(estructuraProfunda(paginas))
         return salida
     }
 

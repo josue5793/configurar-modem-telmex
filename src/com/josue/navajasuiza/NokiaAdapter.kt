@@ -34,11 +34,12 @@ class NokiaG1425GAdapter : ModemAdapter {
     private var decIvB64: String? = null
 
     private fun pedir(url: String, post: Map<String, String>? = null,
-                      registrar: Boolean = true): Pair<Int, String> {
+                      registrar: Boolean = true,
+                      timeoutLecturaMs: Int = 30000): Pair<Int, String> {
         val t0 = System.currentTimeMillis()
         val con = URL(url).openConnection() as HttpURLConnection
-        con.connectTimeout = 10000
-        con.readTimeout = 30000
+        con.connectTimeout = 8000
+        con.readTimeout = timeoutLecturaMs
         con.instanceFollowRedirects = true
         con.setRequestProperty("User-Agent", "ConfigurarModemTelmex/${Actualizacion.VERSION_ACTUAL} (solo lectura)")
         con.setRequestProperty("Referer", url.substringBeforeLast("/") + "/")
@@ -230,8 +231,9 @@ class NokiaG1425GAdapter : ModemAdapter {
                 scriptsDescargados.keys.joinToString(", ") + ")")
         }
         val pubkey = Parser.extraerPubkey(listOf(paginaLogin) + textos)
-        diagnostico.add("pubkey (clave pública): " +
-            (pubkey ?: "(no encontrada en la página ni en sus scripts)"))
+        diagnostico.add("pubkey: " + if (pubkey != null)
+            "presente (${pubkey.length} caracteres, valor omitido)"
+            else "no encontrada en la página ni en sus scripts")
         if (plan.submitCompleto.isNotBlank()) {
             diagnostico.add("submit() completo (sanitizado):\n" + plan.submitCompleto)
         }
@@ -314,53 +316,93 @@ class NokiaG1425GAdapter : ModemAdapter {
             // Esenciales del tablero (0.2.1): 4 CGI en paralelo en vez de
             // 6 secuenciales. device_status/lan?lan quedan fuera del
             // camino crítico (modelo/SSID ya vienen en overview).
-            val rutasSalud = listOf(
-                "/overview.cgi", "/wan_status.cgi?gpon", "/show_wan_status.cgi?ipv4")
             val rutaDispositivos = "/lan_status.cgi?wlan"
             val nombres = mapOf(
                 "/overview.cgi" to "visión general", "/wan_status.cgi?gpon" to "fibra",
                 "/show_wan_status.cgi?ipv4" to "Internet (WAN)",
                 rutaDispositivos to "dispositivos")
 
+            // 0.4.2 (evidencia de Josué en 0.4.1): overview tardó
+            // 26679 ms y lan_status.cgi?wlan murió por timeout tras él.
+            // El panel atiende lento y en serie: pedir en paralelo solo
+            // encola. Orden prioritario secuencial: fibra, Internet,
+            // dispositivos y overview opcional al final con timeout
+            // corto; su fallo no bloquea ninguna tarjeta esencial.
+            val fallosPagina = linkedMapOf<String, String>()
+            val resumenPagina = linkedMapOf<String, String>()
             fun descargar(rutas: List<String>): MutableMap<String, String> {
-                val paginas = java.util.concurrent.ConcurrentHashMap<String, String>()
-                val pool = java.util.concurrent.Executors.newFixedThreadPool(rutas.size)
-                val tareas = rutas.map { ruta ->
-                    pool.submit {
-                        if (!cancelado) runCatching {
-                            val (codigo, html) = pedir(base + ruta)
-                            if (codigo in 200..299 && html.length > 100) paginas[ruta] = html
-                            progreso("3/4 Leyendo ${nombres[ruta] ?: ruta}… listo")
-                        }.onFailure {
-                            diagnostico.add("Sin respuesta de ${nombres[ruta] ?: ruta} " +
-                                "(${it.javaClass.simpleName}); se sigue con lo demás.")
-                        }
+                val paginas = mutableMapOf<String, String>()
+                val inicioTotal = System.currentTimeMillis()
+                for (ruta in rutas) {
+                    if (cancelado) break
+                    val opcional = ruta == "/overview.cgi"
+                    if (opcional && System.currentTimeMillis() - inicioTotal > 60000) {
+                        fallosPagina[ruta] = "omitida por tiempo total"
+                        resumenPagina[ruta] = "Página $ruta: omitida (opcional, " +
+                            "la lectura esencial ya tardó demasiado)"
+                        continue
+                    }
+                    progreso("3/4 Leyendo ${nombres[ruta] ?: ruta}…")
+                    val t0 = System.currentTimeMillis()
+                    val timeout = when (ruta) {
+                        "/overview.cgi" -> 12000
+                        "/lan_status.cgi?wlan" -> 35000
+                        "/show_wan_status.cgi?ipv4" -> 25000
+                        else -> 20000
+                    }
+                    runCatching {
+                        val (codigo, html) = pedir(base + ruta,
+                            timeoutLecturaMs = timeout)
+                        val ms = System.currentTimeMillis() - t0
+                        val util = codigo in 200..299 && html.length > 100 &&
+                            !Parser.pareceLogin(html)
+                        if (util) {
+                            paginas[ruta] = html
+                            fallosPagina.remove(ruta)
+                        } else fallosPagina[ruta] =
+                            if (Parser.pareceLogin(html)) "devolvió login"
+                            else "HTTP $codigo"
+                        resumenPagina[ruta] = "Página $ruta → $codigo, " +
+                            "${html.length} caracteres, $ms ms, " +
+                            if (util) "útil" else "no útil (${fallosPagina[ruta]})"
+                        progreso("3/4 Leyendo ${nombres[ruta] ?: ruta}… listo")
+                    }.onFailure {
+                        val ms = System.currentTimeMillis() - t0
+                        fallosPagina[ruta] = it.javaClass.simpleName +
+                            " tras $ms ms"
+                        resumenPagina[ruta] = "Página $ruta: sin respuesta " +
+                            "(${it.javaClass.simpleName}, $ms ms" +
+                            if (opcional) ", opcional)" else ")"
                     }
                 }
-                // Techo total: nunca colgada; lo que no llegó va «sin dato».
-                val limite = System.currentTimeMillis() + 70000
-                for (t in tareas) {
-                    val resta = limite - System.currentTimeMillis()
-                    runCatching { t.get(maxOf(resta, 1), java.util.concurrent.TimeUnit.MILLISECONDS) }
-                }
-                pool.shutdownNow()
-                return paginas.toMutableMap()
+                return paginas
             }
             progreso("3/4 Leyendo fibra, Internet y dispositivos…")
 
-            var paginas = descargar(rutasSalud + rutaDispositivos)
+            val rutasPrioritarias = listOf("/wan_status.cgi?gpon",
+                "/show_wan_status.cgi?ipv4", rutaDispositivos, "/overview.cgi")
+            var paginas = descargar(rutasPrioritarias)
+            val esenciales = rutasPrioritarias.dropLast(1)
+            if (esenciales.any { it !in paginas } && !cancelado &&
+                paginas.isNotEmpty()) {
+                // Reintento solo de esenciales faltantes, sin re-login
+                // y sin overview: no volver a encolar tras la página lenta.
+                val faltantes = esenciales.filter { it !in paginas }
+                diagnostico.add("Reintento sin re-login de páginas esenciales " +
+                    "faltantes: " + faltantes.joinToString(", "))
+                paginas.putAll(descargar(faltantes))
+            }
             if (paginas.isEmpty() && !cancelado) {
-                // Panel lento: reintento de lectura SIN re-login (0.3.2).
                 progreso("3/4 El panel tardó; reintentando la lectura…")
                 diagnostico.add("Lectura sin páginas: reintento sin re-login.")
-                paginas = descargar(rutasSalud + rutaDispositivos)
+                paginas = descargar(rutasPrioritarias)
             }
             // Sesión expirada a mitad de camino: reautenticar una vez
             if (paginas.isNotEmpty() && Parser.debeReautenticar(paginas.values)) {
                 diagnostico.add("Sesión expirada o sin datos: reautenticando…")
                 val (_, login2) = pedir("$base/")
                 if (autenticar(base, usuario, contrasena, login2)) {
-                    paginas = descargar(rutasSalud + rutaDispositivos)
+                    paginas = descargar(rutasPrioritarias)
                 }
             }
 
@@ -379,6 +421,9 @@ class NokiaG1425GAdapter : ModemAdapter {
                 "cable ${dispositivos.count { it.banda == "Cable" }}), " +
                 "RX ${salud.rxDbm?.let { "%.1f dBm".format(it) } ?: "sin dato"}, " +
                 "WAN ${salud.wanEstado ?: "sin dato"}.")
+            diagnostico.addAll(resumenPagina.values)
+            diagnostico.addAll(Parser.estadoTarjetas(salud, dispositivos,
+                utiles.keys, fallosPagina))
             diagnostico.addAll(Parser.estructura(utiles))
             if (utiles.isEmpty()) {
                 return Resultado.Error(

@@ -12,6 +12,20 @@ Josué ese mismo día.
 
 ## Estado real
 
+- **0.4.2 diagnóstico completo y orden de lectura:** fibra e
+  Internet ya salen en el módem real; WiFi/dispositivos no, porque
+  `overview.cgi` tardó ~27 s y `lan_status.cgi?wlan` murió por
+  timeout detrás de él (el panel atiende en serie). Ahora la lectura
+  es secuencial prioritaria: fibra → Internet → dispositivos →
+  overview opcional al final. El botón «Copiar diagnóstico para
+  Lalo» reporta versión real instalada, cada página pedida con
+  código/ms/motivo, estado por tarjeta y estructura profunda
+  sanitizada de `devicelist`/`wan_conns` (conteos, claves, tipos,
+  interfaces; sin nombres, IP, MAC ni SSID), con redacción final.
+  Parser de dispositivos tolerante a objetos, objeto-mapa, arreglos
+  posicionales y cadenas. Detalle en
+  `documentacion/version-0-4-2-diagnostico-completo.md`.
+
 - **Login cifrado probado en el módem de Josué** (26-dic-2026): el panel
   cifra con AES-CBC + RSA PKCS#1 v1.5 hacia `/login.cgi`; la app replica
   la receta exacta del diagnóstico y obtuvo **299 + X-SID**, con las

@@ -511,7 +511,20 @@ class MainActivity : Activity() {
 
     private fun copiarDiagnostico() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("diagnostico", diagnosticoActual.joinToString("\n")))
+        // 0.4.2: encabezado con versión real instalada y redacción
+        // final (IP/MAC/serie/tokens) antes de que salga del teléfono.
+        val fecha = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "MX"))
+            .format(Date())
+        val encabezado = listOf(
+            "Configurar Módem Telmex v${versionInstalada()} · diagnóstico " +
+                "sanitizado · copiado $fecha",
+            "Sin contraseñas, tokens, serie, MAC, IP ni SSID. " +
+                "Líneas: ${diagnosticoActual.size}" +
+                if (diagnosticoActual.isEmpty())
+                    " (aún no hay lectura: toca «Conectar y revisar»)" else "")
+        val texto = (encabezado +
+            Parser.sanitizarDiagnostico(diagnosticoActual)).joinToString("\n")
+        cm.setPrimaryClip(ClipData.newPlainText("diagnostico", texto))
         Toast.makeText(this, "Diagnóstico copiado. Pégaselo a Lalo en el chat.", Toast.LENGTH_LONG).show()
     }
 

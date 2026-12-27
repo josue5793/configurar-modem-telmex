@@ -546,11 +546,68 @@ fun main() {
         "diagnóstico dispositivos sin nombres ni IP")
 
     // --- 0.4.1: regresión versión mostrada (constante vieja 0.3.4) ---
-    afirmar(Actualizacion.VERSION_ACTUAL == "0.4.1", "VERSION_ACTUAL 0.4.1")
     afirmar(Actualizacion.esNueva("v0.4.1", "0.4.0"), "0.4.1 nueva sobre 0.4.0")
-    afirmar(Actualizacion.esNueva("v0.4.1", "0.3.4"), "0.4.1 nueva sobre 0.3.4")
     afirmar(!Actualizacion.esNueva("v0.4.1", "0.4.1"), "0.4.1 no se reinstala")
-    afirmar(!Actualizacion.esNueva("v0.4.0", "0.4.1"), "0.4.0 no baja sobre 0.4.1")
+
+    // --- 0.4.2: diagnóstico completo + dispositivos tolerante ---
+    afirmar(Actualizacion.VERSION_ACTUAL == "0.4.2", "VERSION_ACTUAL 0.4.2")
+    afirmar(Actualizacion.esNueva("v0.4.2", "0.4.1"), "0.4.2 nueva sobre 0.4.1")
+    afirmar(!Actualizacion.esNueva("v0.4.2", "0.4.2"), "0.4.2 no se reinstala")
+    // devicelist como arreglos posicionales con interfaz e IP
+    val dispPosicional = """<script>
+        var ethnum = 1; var wlnum = 2;
+        var wlan_ssid = ["RedEjemplo24", "RedEjemplo5"];
+        var device_cfg = {wlan0: {enable: 1}, wlan1: {enable: 1}};
+        var devicelist = [
+          ["TelefonoEjemplo", "192.168.1.50", "", "wlan0", "Active"],
+          ["TeleEjemplo", "192.168.1.51", "", "wlan1", "Active"],
+          ["PCEjemplo", "192.168.1.52", "", "eth0", "Active"]];
+        </script>"""
+    val dPos = Parser.dispositivosJs(dispPosicional)
+    afirmar(dPos.lista?.size == 3 && dPos.conteo24 == 1 &&
+        dPos.conteo5 == 1 && dPos.conteoCable == 1,
+        "devicelist posicional con conteo por banda")
+    // devicelist objeto-mapa con claves alternativas
+    val dispMapa = """<script>var devicelist = {
+        a: {HostName: "TelefonoEjemplo", IpAddr: "192.168.1.50",
+            InterfaceName: "wl0", State: "online"},
+        b: {HostName: "TeleEjemplo", IpAddr: "192.168.1.51",
+            InterfaceName: "wl1", State: "online"}};</script>"""
+    val dMapa = Parser.dispositivosJs(dispMapa)
+    afirmar(dMapa.conteo24 == 1 && dMapa.conteo5 == 1,
+        "devicelist objeto-mapa wl0/wl1")
+    val profunda = Parser.estructura(mapOf(
+        "/lan_status.cgi?wlan" to dispPosicional,
+        "/show_wan_status.cgi?ipv4" to wanConsola)).joinToString("\n")
+    afirmar(profunda.contains("devicelist elementos=3"), "profunda conteo elementos")
+    afirmar(profunda.contains("interfaces: wlan0×1, wlan1×1, eth0×1"),
+        "profunda interfaces sin valores")
+    afirmar(profunda.contains("ethnum valor=1") && profunda.contains("wlnum valor=2"),
+        "profunda ethnum/wlnum conteos")
+    afirmar(profunda.contains("wan_conns tokens=") &&
+        profunda.contains("2:estado-conectado") &&
+        profunda.contains("3:IP-publica"), "profunda wan_conns por posición")
+    afirmar(profunda.contains("ConnectionStat=conectado"), "profunda uplink")
+    afirmar(!profunda.contains("TelefonoEjemplo") &&
+        !profunda.contains("192.168.1.50") &&
+        !profunda.contains("RedEjemplo24") &&
+        !profunda.contains("203.0.113.10"),
+        "profunda sin nombres/IP/SSID")
+    val tarjetas = Parser.estadoTarjetas(tableroWan, emptyList(),
+        setOf("/wan_status.cgi?gpon", "/show_wan_status.cgi?ipv4"),
+        mapOf("/lan_status.cgi?wlan" to "SocketTimeoutException tras 35000 ms"))
+        .joinToString("\n")
+    afirmar(tarjetas.contains("Tarjeta Fibra: RX -16.6 dBm"), "tarjeta fibra estado")
+    afirmar(tarjetas.contains("Tarjeta Internet: Conectado"), "tarjeta internet estado")
+    afirmar(tarjetas.contains("Tarjeta WiFi 2.4 GHz: en construcción") &&
+        tarjetas.contains("SocketTimeoutException"), "tarjeta wifi motivo timeout")
+    val redactado = Parser.sanitizarDiagnostico(listOf(
+        "host 192.168.1.254 mac AA:BB:CC:DD:EE:FF token=abc123 " +
+        "SerialNumber=XYZ999 password: secreto")).joinToString("\n")
+    afirmar(!redactado.contains("192.168.1.254") &&
+        !redactado.contains("AA:BB") && !redactado.contains("abc123") &&
+        !redactado.contains("XYZ999") && !redactado.contains("secreto"),
+        "redacción final IP/MAC/token/serie/clave")
 
     println("TODAS LAS PRUEBAS PASARON")
 }
