@@ -25,7 +25,9 @@ object CacheLectura {
             e(s.ssid5), e(s.temperaturaOptica),
             s.umbralInferiorDbm?.toString() ?: "", s.umbralSuperiorDbm?.toString() ?: "",
             e(s.corrienteLaserUa), e(s.voltajeOpticoUv),
-            e(s.estadoOptico), e(s.erroresOpticos)
+            e(s.estadoOptico), e(s.erroresOpticos),
+            s.conteo24?.toString() ?: "", s.conteo5?.toString() ?: "",
+            s.conteoCable?.toString() ?: "", e(s.dispositivosMotivo)
         ).joinToString("|")
         val disp = l.dispositivos.joinToString("\n") { x ->
             listOf(e(x.nombre), e(x.tipo), e(x.banda), e(x.ip),
@@ -64,7 +66,11 @@ object CacheLectura {
                 corrienteLaserUa = d(c.getOrElse(22) { "" }),
                 voltajeOpticoUv = d(c.getOrElse(23) { "" }),
                 estadoOptico = d(c.getOrElse(24) { "" }),
-                erroresOpticos = d(c.getOrElse(25) { "" })
+                erroresOpticos = d(c.getOrElse(25) { "" }),
+                conteo24 = c.getOrNull(26)?.toIntOrNull(),
+                conteo5 = c.getOrNull(27)?.toIntOrNull(),
+                conteoCable = c.getOrNull(28)?.toIntOrNull(),
+                dispositivosMotivo = d(c.getOrElse(29) { "" })
             )
             val dispositivos = lineas.drop(1).filter { it.isNotBlank() }.map { linea ->
                 val x = linea.split("|")

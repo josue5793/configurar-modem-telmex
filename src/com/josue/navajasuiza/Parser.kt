@@ -366,43 +366,171 @@ object Parser {
                      val gateway: String?, val dns: String?, val uptime: String?,
                      val internetOk: Boolean?)
 
-    /** WAN desde wan_conns/uplink_status en objeto, arreglo o cadena. */
+    // ---- 0.4.0 sección 2: Internet/WAN ----
+    // Diagnóstico real de Josué (0.3.4): wan_conns:arreglo[147]
+    // posicional, uplink_status:objeto{ConnectionStat},
+    // bras_info:arreglo[0]; el diagnóstico decía WAN Connected pero la
+    // tarjeta Internet decía «sin conexión»: tablero() dejaba que un
+    // falso negativo de literales del panel (disconnected/sin conexión
+    // en scripts) pisara el estado WAN real. Ahora manda la variable.
+    // Sin evidencia de posiciones concretas en el arreglo de 147, no
+    // se asignan gateway/DNS por posición: solo campos con nombre o
+    // tokens inequívocos (Connected/PPPoE/IP pública/tiempo).
+
+    /** Tokens de primer nivel de un arreglo JS, respetando comillas. */
+    private fun tokensArregloJs(texto: String): List<String> {
+        val t = texto.trim()
+        if (!t.startsWith("[")) return emptyList()
+        val interior = t.removePrefix("[").removeSuffix("]")
+        val salida = mutableListOf<String>(); val actual = StringBuilder()
+        var nivel = 0; var comilla: Char? = null
+        for (c in interior) {
+            if (comilla != null) {
+                actual.append(c)
+                if (c == comilla) comilla = null
+            } else when (c) {
+                '"', '\'' -> { comilla = c; actual.append(c) }
+                '[', '{', '(' -> { nivel++; actual.append(c) }
+                ']', '}', ')' -> { nivel--; actual.append(c) }
+                ',' -> if (nivel == 0) { salida.add(actual.toString().trim()); actual.clear() }
+                       else actual.append(c)
+                else -> actual.append(c)
+            }
+        }
+        if (actual.isNotBlank()) salida.add(actual.toString().trim())
+        return salida
+    }
+
+    private fun estadoWanDe(valor: String?): Pair<String?, Boolean?> {
+        val v = valor?.trim()?.trim('"', '\'')?.lowercase() ?: return null to null
+        return when (v) {
+            "connected", "conectado", "activo", "active", "on", "up", "1", "true" ->
+                "Conectado" to true
+            "disconnected", "desconectado", "inactivo", "inactive", "off", "down", "0", "false" ->
+                "Sin conexión" to false
+            else -> null to null
+        }
+    }
+
+    /** WAN desde uplink_status{ConnectionStat} y wan_conns posicional. */
     fun wanJs(html: String): WanJs {
-        val texto = listOfNotNull(asignacionJs(html, "wan_conns"),
-            asignacionJs(html, "uplink_status")).joinToString("\n")
-        if (texto.isBlank()) return WanJs(null, null, null, null, null, null, null)
-        val bajo = texto.lowercase()
-        val estado = campoJs(texto, listOf("status", "estado", "state", "wanStatus",
-            "connectionStatus", "serviceStatus"))
+        val uplink = asignacionJs(html, "uplink_status")
+        val conns = asignacionJs(html, "wan_conns")
+        if (uplink == null && conns == null)
+            return WanJs(null, null, null, null, null, null, null)
+        val texto = listOfNotNull(uplink, conns).joinToString("\n")
+        // 1) ConnectionStat manda: es el estado del enlace.
+        var (estado, ok) = estadoWanDe(uplink?.let {
+            campoJs(it, listOf("ConnectionStat", "connectionStat", "ConnectionStatus"))
+        })
+        val tokens = conns?.let { tokensArregloJs(it) } ?: emptyList()
+        val cadenas = tokens.map { it.trim().trim('"', '\'') }
+        // 2) Token de estado inequívoco dentro del arreglo posicional.
+        if (estado == null) {
+            for (c in cadenas) {
+                val (e, o) = estadoWanDe(c)
+                if (e != null) { estado = e; ok = o; break }
+            }
+        }
+        // 3) Campos con nombre en objeto (respaldo 0.3.3).
+        if (estado == null) {
+            val (e, o) = estadoWanDe(campoJs(texto, listOf("status", "estado",
+                "state", "wanStatus", "connectionStatus", "serviceStatus")))
+            estado = e; ok = o
+        }
+        val tipo = campoJs(texto, listOf("connectionType", "wanType", "type", "tipo"))
+            ?.takeIf { it.contains("PPPoE", true) || it.contains("DHCP", true) }
+            ?: cadenas.firstOrNull { it.equals("PPPoE", true) || it.equals("DHCP", true) }
+                ?.uppercase()?.replace("PPPOE", "PPPoE")
             ?: when {
-                listOf("activo", "active", "\"on\"", "'on'", "connected", "conectado")
-                    .any { bajo.contains(it) } -> "Activo"
-                listOf("inactivo", "inactive", "\"off\"", "disconnected", "desconectado")
-                    .any { bajo.contains(it) } -> "Inactivo"
+                texto.contains("PPPoE", true) -> "PPPoE"
+                texto.contains("DHCP", true) -> "DHCP"
                 else -> null
             }
-        val tipo = campoJs(texto, listOf("type", "tipo", "mode", "modo",
-            "connectionType", "wanType")) ?: when {
-            bajo.contains("pppoe") -> "PPPoE"
-            bajo.contains("dhcp") -> "DHCP"
-            else -> null
-        }
         fun ipCampo(claves: List<String>) = campoJs(texto, claves)
             ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value }
-        val ip = ipCampo(listOf("ip", "ipAddress", "wanIp", "address", "direccionIp"))
-            ?: ipPublica(texto)
+        // IP pública: primer token IP no privada del arreglo; gateway y
+        // DNS solo con campo nombrado, nunca por posición adivinada.
+        val ip = ipCampo(listOf("wanIp", "ipAddress", "ip", "address"))
+            ?: cadenas.firstNotNullOfOrNull { c ->
+                Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$").find(c)?.value
+                    ?.takeIf { !it.startsWith("192.168.") && !it.startsWith("10.") &&
+                        it != "0.0.0.0" && !it.endsWith(".255") }
+            } ?: ipPublica(texto)
         val uptime = campoJs(texto, listOf("uptime", "upTime", "onlineTime",
             "connectionTime", "tiempoActividad"))
             ?.takeIf { v -> v.any { it.isDigit() } }
-        val ok = when (estado?.lowercase()) {
-            "activo", "active", "on", "connected", "conectado", "up", "1", "true" -> true
-            "inactivo", "inactive", "off", "disconnected", "desconectado", "down", "0", "false" -> false
-            else -> null
-        }
+            ?: cadenas.firstOrNull { c ->
+                c.contains("hora", true) || c.contains("minuto", true) ||
+                Regex("^\\d+:\\d{2}(:\\d{2})?$").matches(c)
+            }
         return WanJs(estado, tipo, ip,
             ipCampo(listOf("gateway", "defaultGateway", "puertaEnlace")),
             ipCampo(listOf("dns", "dns1", "primaryDns", "dnsPrimario")),
             uptime, ok)
+    }
+
+    // ---- 0.4.0: dispositivos/WiFi desde lan_status.cgi?wlan ----
+    // Vars reales del diagnóstico: devicelist, wlan_ssid, device_cfg,
+    // ethnum, wlnum; la página usa e.DeviceName/e.IPAddress/
+    // e.MACAddress. Conteo solo si devicelist se reconoce como lista
+    // de objetos con nombre/IP; si no, null y la tarjeta dice
+    // «en construcción» con motivo, no 0 falso.
+
+    data class DispositivosJs(val lista: List<Dispositivo>?, val motivo: String?,
+                              val conteo24: Int?, val conteo5: Int?,
+                              val conteoCable: Int?, val ssid: String?)
+
+    fun dispositivosJs(html: String): DispositivosJs {
+        val ssidCrudo = asignacionJs(html, "wlan_ssid")
+        val ssid = ssidCrudo?.let { cadenasJs(it).firstOrNull { c -> c.isNotBlank() } }
+        val crudo = asignacionJs(html, "devicelist")
+            ?: return DispositivosJs(null,
+                "la página de dispositivos no entregó la lista (devicelist)",
+                null, null, null, ssid)
+        val objetos = Regex("(?s)\\{[^{}]*\\}").findAll(crudo)
+            .map { it.value }.toList()
+        val lista = mutableListOf<Dispositivo>()
+        for (obj in objetos) {
+            val nombre = campoJs(obj, listOf("DeviceName", "deviceName", "HostName",
+                "hostName", "Name", "name"))?.takeIf { it.isNotBlank() } ?: continue
+            val ip = campoJs(obj, listOf("IPAddress", "ipAddress", "IP", "ip"))
+                ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value }
+            val interfaz = campoJs(obj, listOf("src_intf", "source_interface",
+                "Interface", "interface", "IfName", "ifName"))?.lowercase()
+            val tipoConexion = campoJs(obj, listOf("ConnectionType", "Type", "type"))
+                ?.lowercase() ?: ""
+            val banda = when {
+                interfaz == "wlan1" || interfaz?.contains("ssid5") == true ||
+                    tipoConexion.contains("5") -> "5 GHz"
+                interfaz == "wlan0" || interfaz?.contains("ssid1") == true ||
+                    tipoConexion.contains("2.4") -> "2.4 GHz"
+                interfaz?.startsWith("eth") == true ||
+                    tipoConexion.contains("ethernet") ||
+                    tipoConexion.contains("cable") -> "Cable"
+                interfaz?.startsWith("wlan") == true -> "WiFi"
+                else -> "WiFi"
+            }
+            val estado = campoJs(obj, listOf("Status", "status", "Active", "active"))
+                ?.lowercase()
+            val activo = estado !in listOf("0", "false", "inactive", "inactivo",
+                "disconnected", "desconectado", "offline")
+            lista.add(Dispositivo(nombre, inferirTipo(nombre), banda, ip, activo,
+                interfaz = interfaz, ssid = ssid))
+        }
+        if (lista.isEmpty()) return DispositivosJs(null,
+            "devicelist llegó pero su formato aún no se reconoce; falta " +
+            "evidencia de consola de esa página", null, null, null, ssid)
+        val activos = lista.filter { it.activo }
+        // Banda sin clasificar (WiFi genérico) impide conteo por banda
+        // seguro: se reporta total en la lista y tarjetas en construcción.
+        val sinBanda = activos.any { it.banda == "WiFi" }
+        return DispositivosJs(lista, if (sinBanda)
+            "dispositivos leídos, banda aún sin clasificar" else null,
+            if (sinBanda) null else activos.count { it.banda == "2.4 GHz" },
+            if (sinBanda) null else activos.count { it.banda == "5 GHz" },
+            if (sinBanda) null else activos.count { it.banda == "Cable" },
+            ssid)
     }
 
     /** Tipo de una variable JS para diagnóstico, sin su valor. */
@@ -442,10 +570,12 @@ object Parser {
         // ausencia marcaba falso «sin conexión».
         val estadoInternet = valorTras(general, listOf("Estado de Internet"))?.lowercase()
         val estadoWanReal = valorTras(wan, listOf("Estado del Servicio WAN"))
-        val internetReal: Boolean? = when {
+        // 0.4.0: base.internetOk puede ser falso negativo por literales
+        // de scripts (disconnected); solo etiquetas exactas aquí.
+        val internetEtiquetas: Boolean? = when {
             estadoInternet == "on" || estadoWanReal?.lowercase() == "activo" -> true
             estadoInternet == "off" || estadoWanReal?.lowercase() in listOf("inactivo", "desactivado") -> false
-            else -> base.internetOk
+            else -> null
         }
         val totalPanel = Regex("(?i)(?:dispositivos|devices)[^0-9]{0,30}(\\d{1,3})")
             .find(general)?.groupValues?.get(1)?.toIntOrNull()
@@ -453,14 +583,19 @@ object Parser {
         // variables JS y translate.js pinta el español en el navegador.
         val fibra = fibraJs(paginas["/wan_status.cgi?gpon"] ?: "")
         val wanVars = wanJs(paginas["/show_wan_status.cgi?ipv4"] ?: "")
+        val dispJs = paginas["/lan_status.cgi?wlan"]?.let { dispositivosJs(it) }
+        // La misma lectura que alimenta el diagnóstico alimenta la
+        // tarjeta: WAN Connected nunca se muestra «sin conexión».
+        val internetReal: Boolean? = wanVars.internetOk ?: internetEtiquetas
+            ?: base.internetOk?.takeIf { it }
         return base.copy(
             rxDbm = fibra.rx ?: base.rxDbm,
             txDbm = fibra.tx ?: base.txDbm,
-            internetOk = internetReal ?: wanVars.internetOk,
+            internetOk = internetReal,
             firmware = valorTras(equipo, listOf("Versión de software", "Version de software",
                 "Software Version", "Firmware", "Versión del firmware", "Version del firmware")),
-            wanEstado = estadoWanReal ?: wanVars.estado ?: valorTras(wan, listOf("Estado de la conexión", "Estado de la conexion",
-                "Connection Status", "Estado WAN")) ?: if (internetReal == true) "Activo" else null,
+            wanEstado = wanVars.estado ?: estadoWanReal ?: valorTras(wan, listOf("Estado de la conexión", "Estado de la conexion",
+                "Connection Status", "Estado WAN")) ?: if (internetReal == true) "Conectado" else null,
             wanTipo = valorTras(wan, listOf("Modo de Conexión", "Modo de Conexion")) ?: wanVars.tipo ?: when {
                 wan.contains("PPPoE", true) -> "PPPoE"
                 wan.contains("DHCP", true) -> "DHCP"
@@ -475,7 +610,8 @@ object Parser {
             wifiOk = siNo(general, listOf("WiFi", "WLAN", "Inalámbrico", "Inalambrico")),
             voipOk = siNo(general, listOf("VoIP", "Voz", "Teléfono", "Telefono")),
             totalDispositivosPanel = totalPanel,
-            ssid24 = valorTras(lan, listOf("SSID 2.4 GHz", "SSID 2.4GHz", "Red 2.4 GHz")),
+            ssid24 = valorTras(lan, listOf("SSID 2.4 GHz", "SSID 2.4GHz", "Red 2.4 GHz"))
+                ?: dispJs?.ssid,
             ssid5 = valorTras(lan, listOf("SSID 5 GHz", "SSID 5GHz", "Red 5 GHz")),
             uptime = valorTras(wan, listOf("Tiempo de actividad")) ?: wanVars.uptime ?: base.uptime,
             temperaturaOptica = valorTras(gpon, listOf("Temperatura del Módulo Óptico", "Temperatura", "Temperature"))
@@ -490,6 +626,11 @@ object Parser {
                 ?.let { Regex("\\d+").find(it)?.value } ?: fibra.voltajeUv,
             estadoOptico = fibra.estado,
             erroresOpticos = fibra.errores,
+            conteo24 = dispJs?.conteo24,
+            conteo5 = dispJs?.conteo5,
+            conteoCable = dispJs?.conteoCable,
+            dispositivosMotivo = dispJs?.motivo
+                ?: "la página de dispositivos no respondió en esta lectura",
             errores = fibra.errores ?: base.errores
         )
     }
@@ -518,7 +659,8 @@ object Parser {
             if (vars.isNotEmpty()) salida.add("Estructura $ruta vars JS: " + vars.joinToString(", "))
             // 0.3.3: nombre:tipo de las variables que importan, sin valores
             val clave = listOf("gpon_status", "rxsignal", "txsignal", "rxPowLow",
-                "rxPowUp", "wan_conns", "uplink_status", "bras_info")
+                "rxPowUp", "wan_conns", "uplink_status", "bras_info",
+                "devicelist", "wlan_ssid", "device_cfg", "ethnum", "wlnum")
                 .mapNotNull { n -> asignacionJs(html, n)?.let { "$n:${tipoJs(it)}" } }
             if (clave.isNotEmpty())
                 salida.add("Estructura $ruta vars clave: " + clave.joinToString(", "))

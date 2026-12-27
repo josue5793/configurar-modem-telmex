@@ -19,6 +19,16 @@ Josué ese mismo día.
 - **Método sección por sección** (desde la 0.3.1): se construye una
   sección, Josué la prueba en su WiFi y, si pasa, se agrega la
   siguiente. Dashboard en tarjetas identificables aprobado.
+- **0.4.0 sección 2, Internet/WAN:** la sección 1 (fibra) pasó en el
+  módem real con RX −16.6 dBm. Internet ahora manda desde
+  `uplink_status.ConnectionStat`/`wan_conns` (la misma lectura del
+  diagnóstico): WAN Connected nunca se muestra «sin conexión».
+  Pantalla Internet tocable con tipo PPPoE, tiempo de actividad e IP
+  pública solo en el teléfono; gateway/DNS solo con campo nombrado,
+  sin adivinar posiciones del arreglo. WiFi/Dispositivos cuentan solo
+  con parseo seguro de `devicelist`; si no, «en construcción» con
+  motivo, nunca 0 falso. Detalle en
+  `documentacion/version-0-4-0-internet-wan.md`.
 - **0.3.4 fibra exacta con evidencia de consola:** no hay API; el
   panel es un marco con iframe, las etiquetas las pinta
   `translate.js`/`web-spa.json`, la sesión se revisa con
@@ -60,7 +70,8 @@ Josué ese mismo día.
   reinicio no se probó contra el módem real desde el entorno de
   construcción; la prueba es de Josué en su teléfono.
 
-Detalle en `documentacion/version-0-3-4-fibra-consola.md`,
+Detalle en `documentacion/version-0-4-0-internet-wan.md`,
+`documentacion/version-0-3-4-fibra-consola.md`,
 `documentacion/version-0-3-3-variables-js.md`,
 `documentacion/version-0-3-2-sesion.md`,
 `documentacion/version-0-3-1-fibra.md`,

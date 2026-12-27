@@ -538,26 +538,33 @@ class MainActivity : Activity() {
             titulo(when (s.internetOk) { true -> "Conectado"; false -> "Sin conexión"; null -> "sin dato" }, 24f),
             texto((s.wanTipo ?: "WAN") + (s.wanEstado?.let { " · $it" } ?: ""), suave, 13f),
             texto("Tiempo encendido: " + (s.uptime ?: "sin dato"), suave, 13f)))
+        tarjetaInternet.setOnClickListener { pantallaInternet(lectura, demo, onActualizar) }
         contenedor.addView(fila(tarjetaFibra, tarjetaInternet))
-        fun conteo(banda: String) = lectura.dispositivos.count { it.banda == banda && it.activo }
+        // 0.4.0: conteo solo si el parseo es seguro; si no, «—» y
+        // en construcción con motivo, nunca 0 falso.
+        fun tarjetaBanda(nombre: String, conteoSeguro: Int?, ssid: String?) = tarjeta(listOf(
+            texto(nombre, acento, 13f),
+            titulo(conteoSeguro?.toString() ?: "—", 24f),
+            texto(if (conteoSeguro != null)
+                "dispositivos" + (ssid?.let { " · $it" } ?: "")
+            else "en construcción · " + (s.dispositivosMotivo ?: "sin lectura segura"),
+                suave, 13f)))
         contenedor.addView(fila(
-            tarjeta(listOf(
-                texto("WI-FI 2.4 GHZ", acento, 13f),
-                titulo(conteo("2.4 GHz").toString(), 24f),
-                texto("dispositivos" + (s.ssid24?.let { " · $it" } ?: " · en construcción"), suave, 13f))),
-            tarjeta(listOf(
-                texto("WI-FI 5 GHZ", acento, 13f),
-                titulo(conteo("5 GHz").toString(), 24f),
-                texto("dispositivos" + (s.ssid5?.let { " · $it" } ?: " · en construcción"), suave, 13f)))))
+            tarjetaBanda("WI-FI 2.4 GHZ", s.conteo24, s.ssid24),
+            tarjetaBanda("WI-FI 5 GHZ", s.conteo5, s.ssid5)))
         val activos = lectura.dispositivos.count { it.activo }
         val porBanda = listOf("5 GHz", "2.4 GHz", "Cable", "WiFi").mapNotNull { b ->
             val n = lectura.dispositivos.count { it.banda == b && it.activo }
             if (n > 0) "$b $n" else null
         }.joinToString(" · ")
         val vistas = mutableListOf<View>(texto(
-            "Dispositivos · $activos activos de ${lectura.dispositivos.size}" +
-            (if (porBanda.isNotEmpty()) " · $porBanda" else "") + ")", acento))
-        if (lectura.dispositivos.isEmpty()) vistas.add(texto("No se reconoció la lista de dispositivos.", suave))
+            if (lectura.dispositivos.isEmpty())
+                "Dispositivos · en construcción"
+            else "Dispositivos · $activos activos de ${lectura.dispositivos.size}" +
+            (if (porBanda.isNotEmpty()) " · $porBanda" else ""), acento))
+        if (lectura.dispositivos.isEmpty()) vistas.add(texto(
+            "En construcción: " + (s.dispositivosMotivo ?:
+                "no se reconoció la lista de dispositivos") + ".", suave))
         for (d in lectura.dispositivos) {
             vistas.add(texto(
                 (if (d.activo) "🟢 " else "⚪ ") + d.nombre + " · " + d.tipo + " · " + d.banda +
@@ -579,6 +586,37 @@ class MainActivity : Activity() {
             val fecha = SimpleDateFormat("dd/MM HH:mm", Locale("es", "MX")).format(Date())
             store.guardarHistorial("$fecha · RX ${s.rxDbm?.let { "%.1f".format(it) } ?: "?"} dBm · $activos dispositivos activos")
         }
+    }
+
+    /** Sección 2 (0.4.0): Internet/WAN desde variables del panel. */
+    private fun pantallaInternet(lectura: Lectura, demo: Boolean, onActualizar: (() -> Unit)?) {
+        val s = lectura.salud
+        raiz.removeAllViews()
+        raiz.addView(boton("← Volver al dashboard") { pantallaPrincipal() })
+        raiz.addView(titulo("Internet"))
+        if (demo) raiz.addView(texto("🧪 MODO DEMOSTRACIÓN — datos de ejemplo", Color.parseColor("#FBBF24")))
+        val fechaTxt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "MX"))
+            .format(Date(lectura.fechaEpochMs))
+        raiz.addView(texto(
+            if (lectura.desdeCache) "🗄️ Última lectura guardada · $fechaTxt"
+            else "Lectura de ahora · $fechaTxt", suave, 13f))
+        raiz.addView(tarjeta(listOf(
+            texto("ESTADO DE LA CONEXIÓN", acento, 13f),
+            titulo(when (s.internetOk) { true -> "Conectado"; false -> "Sin conexión"; null -> "sin dato" }, 30f),
+            texto("Tipo: " + (s.wanTipo ?: "sin dato") +
+                (s.wanEstado?.let { " · $it" } ?: ""), suave, 14f),
+            texto("Tiempo de actividad: " + (s.uptime ?: "sin dato"), suave, 14f))))
+        raiz.addView(tarjeta(listOf(
+            texto("Detalle WAN", acento),
+            texto("IP pública: " + (s.wanIp ?: "sin dato"), suave, 14f),
+            texto("Puerta de enlace: " + (s.wanGateway ?: "sin dato"), suave, 14f),
+            texto("DNS: " + (s.wanDns ?: "sin dato"), suave, 14f),
+            texto("Fuente: página WAN del panel, solo lectura. La IP " +
+                "pública solo se muestra aquí, en tu teléfono.", suave, 13f))))
+        if (onActualizar != null) raiz.addView(boton("Actualizar lectura") {
+            autoConectar = true; pantallaPrincipal()
+        })
+        raiz.addView(boton("Copiar diagnóstico para Lalo") { copiarDiagnostico() })
     }
 
     /** Sección 1 (0.3.1): estado de la fibra óptica con datos reales. */

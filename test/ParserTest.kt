@@ -398,7 +398,7 @@ fun main() {
         var uplink_status = 'On';
         </script><table><tr><td>BRAS Status</td><td></td></tr></table>"""
     val wObj = Parser.wanJs(wanObjeto)
-    afirmar(wObj.estado == "Activo" && wObj.tipo == "PPPoE", "WAN objeto JS")
+    afirmar(wObj.estado == "Conectado" && wObj.tipo == "PPPoE", "WAN objeto JS")
     afirmar(wObj.ip == "187.1.2.3" && wObj.gateway == "187.1.2.1" && wObj.dns == "8.8.8.8",
         "WAN IP/gateway/DNS JS")
     afirmar(wObj.internetOk == true && wObj.uptime == "3 días, 4 h", "WAN ok/uptime JS")
@@ -413,7 +413,7 @@ fun main() {
         "/wan_status.cgi?gpon" to gponObjeto,
         "/show_wan_status.cgi?ipv4" to wanObjeto))
     afirmar(tableroJs.rxDbm == -16.56 && tableroJs.txDbm == 2.34, "tablero fibra JS")
-    afirmar(tableroJs.internetOk == true && tableroJs.wanEstado == "Activo",
+    afirmar(tableroJs.internetOk == true && tableroJs.wanEstado == "Conectado",
         "tablero WAN JS")
     afirmar(tableroJs.semaforo().contains("sana"), "semáforo con umbrales JS")
 
@@ -470,6 +470,80 @@ fun main() {
     afirmar(cacheConsola?.salud?.estadoOptico == "Up" &&
         cacheConsola.salud.erroresOpticos?.contains("HEC 0") == true,
         "caché conserva estado/errores 0.3.4")
+
+
+    // --- 0.4.0 sección 2: Internet/WAN + tarjetas sin 0 falso ---
+    // Fixture tipo diagnóstico real: wan_conns posicional largo,
+    // uplink_status{ConnectionStat}; IP de documentación RFC 5737.
+    val wanConsola = """<script>
+        var wan_conns = ["1_INTERNET_R_VID_881","PPPoE","Connected",
+            "203.0.113.10","255.255.255.0","2 horas 3 minutos 4 segundos",
+            "","","","","","","","","","","","","","","","","","","","",""];
+        var uplink_status = {ConnectionStat: "Connected"};
+        var bras_info = [];
+        var disconnected = "Disconnected"; var sinConexion = "sin conexión";
+        </script>"""
+    val wCon = Parser.wanJs(wanConsola)
+    afirmar(wCon.internetOk == true && wCon.estado == "Conectado",
+        "uplink ConnectionStat Connected manda")
+    afirmar(wCon.tipo == "PPPoE", "PPPoE desde arreglo posicional")
+    afirmar(wCon.ip == "203.0.113.10", "IP pública token del arreglo")
+    afirmar(wCon.gateway == null && wCon.dns == null,
+        "gateway/DNS no se adivinan por posición")
+    afirmar(wCon.uptime?.contains("horas") == true, "tiempo de actividad token")
+    val tableroWan = Parser.tablero(mapOf(
+        "/show_wan_status.cgi?ipv4" to wanConsola,
+        "/wan_status.cgi?gpon" to gponConsola))
+    afirmar(tableroWan.internetOk == true && tableroWan.wanEstado == "Conectado",
+        "tarjeta Internet nunca sin conexión si WAN Connected")
+    afirmar(tableroWan.rxDbm == -16.62, "fibra se conserva en 0.4.0")
+    val wNum = Parser.wanJs(
+        "<script>var uplink_status = {ConnectionStat: 1};</script>")
+    afirmar(wNum.internetOk == true, "ConnectionStat numérico 1 conectado")
+    val wOff = Parser.wanJs(
+        "<script>var uplink_status = {ConnectionStat: \"Disconnected\"};</script>")
+    afirmar(wOff.internetOk == false, "ConnectionStat Disconnected sí es sin conexión")
+
+    val dispConsola = """<script>
+        var wlan_ssid = "RedEjemplo";
+        var ethnum = 1; var wlnum = 2;
+        var devicelist = [
+          {DeviceName: "TelefonoEjemplo", IPAddress: "192.168.1.50",
+           MACAddress: "", src_intf: "wlan0", Status: "Active"},
+          {DeviceName: "TeleEjemplo", IPAddress: "192.168.1.51",
+           MACAddress: "", src_intf: "wlan1", Status: "Active"},
+          {DeviceName: "PCEjemplo", IPAddress: "192.168.1.52",
+           MACAddress: "", src_intf: "eth0", Status: "Active"}];
+        </script>"""
+    val dCon = Parser.dispositivosJs(dispConsola)
+    afirmar(dCon.lista?.size == 3, "devicelist objetos reconocidos")
+    afirmar(dCon.conteo24 == 1 && dCon.conteo5 == 1 && dCon.conteoCable == 1,
+        "conteo por banda seguro wlan0/wlan1/eth")
+    val tableroDisp = Parser.tablero(mapOf(
+        "/lan_status.cgi?wlan" to dispConsola))
+    afirmar(tableroDisp.conteo24 == 1 && tableroDisp.conteo5 == 1,
+        "tarjetas WiFi con conteo real")
+    val dRaro = Parser.dispositivosJs(
+        "<script>var devicelist = [[1,2],[3,4]];</script>")
+    afirmar(dRaro.lista == null && dRaro.conteo24 == null &&
+        dRaro.motivo?.contains("no se reconoce") == true,
+        "formato desconocido: en construcción, no 0 falso")
+    val tableroSinDisp = Parser.tablero(mapOf(
+        "/show_wan_status.cgi?ipv4" to wanConsola))
+    afirmar(tableroSinDisp.conteo24 == null &&
+        tableroSinDisp.dispositivosMotivo != null,
+        "sin página dispositivos: conteo null con motivo")
+    val cache04 = CacheLectura.decodificar(CacheLectura.codificar(
+        Lectura(tableroDisp, dCon.lista ?: emptyList(), emptyList(),
+            fechaEpochMs = 1L)))
+    afirmar(cache04?.salud?.conteo24 == 1 && cache04.salud.conteo5 == 1,
+        "caché conserva conteos 0.4.0")
+    val estructura04 = Parser.estructura(mapOf(
+        "/lan_status.cgi?wlan" to dispConsola)).joinToString("\n")
+    afirmar(estructura04.contains("devicelist:arreglo[") &&
+        !estructura04.contains("TelefonoEjemplo") &&
+        !estructura04.contains("192.168.1.50"),
+        "diagnóstico dispositivos sin nombres ni IP")
 
     println("TODAS LAS PRUEBAS PASARON")
 }

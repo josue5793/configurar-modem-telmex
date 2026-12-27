@@ -367,8 +367,10 @@ class NokiaG1425GAdapter : ModemAdapter {
             progreso("4/4 Armando tu tablero…")
             val utiles = paginas.filterValues { !Parser.pareceLogin(it) }
             val salud = Parser.tablero(utiles)
-            val dispositivos = Parser.dispositivos(
-                listOfNotNull(utiles[rutaDispositivos], utiles["/overview.cgi"]))
+            val dispositivos = utiles[rutaDispositivos]
+                ?.let { Parser.dispositivosJs(it).lista }
+                ?: Parser.dispositivos(
+                    listOfNotNull(utiles[rutaDispositivos], utiles["/overview.cgi"]))
             // Registro sanitizado: conteos y semáforo, sin IP/MAC/SSID.
             diagnostico.add("Lectura Fase 2: páginas útiles ${utiles.size}, " +
                 "dispositivos ${dispositivos.size} " +
