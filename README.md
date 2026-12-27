@@ -12,6 +12,18 @@ Josué ese mismo día.
 
 ## Estado real
 
+- **0.4.3 diagnóstico completo persistido:** Josué copió en la 0.4.2
+  solo el encabezado y «Lectura guardada en caché local» (`Líneas:
+  1`): la caché no guardaba el diagnóstico y al reconstruirla se
+  inventaba esa línea, que el botón copiaba. Ahora el diagnóstico
+  completo sanitizado se guarda dentro de la misma caché cifrada con
+  la fecha de la lectura y aparte cifrado con fecha (también tras
+  error o reinicio); el botón siempre copia el último completo, con
+  fecha de guardado y líneas físicas reales. Sin lectura guardada lo
+  dice claro y ofrece conectar; la caché vieja 0.4.2 no inventa
+  resumen. Detalle en
+  `documentacion/version-0-4-3-diagnostico-persistido.md`.
+
 - **0.4.2 diagnóstico completo y orden de lectura:** fibra e
   Internet ya salen en el módem real; WiFi/dispositivos no, porque
   `overview.cgi` tardó ~27 s y `lan_status.cgi?wlan` murió por

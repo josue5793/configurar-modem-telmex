@@ -8,6 +8,7 @@ import java.net.URLEncoder
  * con SecureStore. Lógica pura y probada con fixtures.
  */
 object CacheLectura {
+    private const val MARCADOR_DIAGNOSTICO = "__DIAGNOSTICO_COMPLETO_0_4_3__"
     private fun e(v: String?): String = URLEncoder.encode(v ?: "", "UTF-8")
     private fun d(v: String): String? =
         URLDecoder.decode(v, "UTF-8").ifEmpty { null }
@@ -33,7 +34,15 @@ object CacheLectura {
             listOf(e(x.nombre), e(x.tipo), e(x.banda), e(x.ip),
                 x.activo.toString(), e(x.interfaz), e(x.ssid)).joinToString("|")
         }
-        return cab + "\n" + disp
+        // 0.4.3: el diagnóstico completo sanitizado viaja dentro de la
+        // misma caché cifrada y con la misma fecha de la lectura. Cada
+        // línea va URL-codificada para conservar saltos internos sin
+        // confundirlos con dispositivos. Antes decodificar() inventaba
+        // una sola línea («Lectura guardada…») y el botón copiaba eso.
+        val diag = Parser.sanitizarDiagnostico(l.diagnostico)
+            .joinToString("\n") { e(it) }
+        return cab + "\n" + disp + "\n" + MARCADOR_DIAGNOSTICO +
+            if (diag.isEmpty()) "" else "\n" + diag
     }
 
     fun decodificar(texto: String?): Lectura? {
@@ -72,7 +81,13 @@ object CacheLectura {
                 conteoCable = c.getOrNull(28)?.toIntOrNull(),
                 dispositivosMotivo = d(c.getOrElse(29) { "" })
             )
-            val dispositivos = lineas.drop(1).filter { it.isNotBlank() }.map { linea ->
+            val indiceDiag = lineas.indexOf(MARCADOR_DIAGNOSTICO)
+            val lineasDispositivos = if (indiceDiag >= 0)
+                lineas.subList(1, indiceDiag) else lineas.drop(1)
+            val diagnostico = if (indiceDiag >= 0)
+                lineas.drop(indiceDiag + 1).mapNotNull { d(it) }
+            else emptyList()
+            val dispositivos = lineasDispositivos.filter { it.isNotBlank() }.map { linea ->
                 val x = linea.split("|")
                 Dispositivo(
                     nombre = d(x.getOrElse(0) { "" }) ?: "Dispositivo",
@@ -84,10 +99,77 @@ object CacheLectura {
                     ssid = d(x.getOrElse(6) { "" })
                 )
             }
-            Lectura(salud, dispositivos,
-                listOf("Lectura guardada en caché local."),
+            Lectura(salud, dispositivos, diagnostico,
                 fechaEpochMs = c.firstOrNull()?.toLongOrNull() ?: 0L,
                 desdeCache = true)
         }.getOrNull()
+    }
+}
+
+
+/**
+ * Último diagnóstico completo (0.4.3), persistido cifrado aparte para
+ * que también sobreviva un error o un reinicio sin lectura buena.
+ * La lectura buena además lo lleva dentro de CacheLectura, con su
+ * fecha, para que caché y diagnóstico nunca se separen.
+ */
+object DiagnosticoPersistente {
+    data class Guardado(val fechaEpochMs: Long, val lineas: List<String>)
+
+    private fun e(v: String): String =
+        java.net.URLEncoder.encode(v, "UTF-8")
+    private fun d(v: String): String? = runCatching {
+        java.net.URLDecoder.decode(v, "UTF-8")
+    }.getOrNull()?.ifEmpty { null }
+
+    fun codificar(fechaEpochMs: Long, lineas: List<String>): String {
+        val limpias = Parser.sanitizarDiagnostico(lineas)
+            .filter { it.isNotBlank() }
+        return (listOf(fechaEpochMs.toString()) +
+            limpias.map { e(it) }).joinToString("\n")
+    }
+
+    fun decodificar(texto: String?): Guardado? {
+        if (texto.isNullOrBlank()) return null
+        val lineas = texto.lines()
+        val fecha = lineas.firstOrNull()?.toLongOrNull() ?: return null
+        val diag = lineas.drop(1).mapNotNull { d(it) }
+            .filter { it.isNotBlank() }
+        if (diag.isEmpty()) return null
+        return Guardado(fecha, Parser.sanitizarDiagnostico(diag))
+    }
+
+    /** El más reciente entre el guardado aparte y el de la caché. */
+    fun masReciente(a: Guardado?, b: Guardado?): Guardado? = when {
+        a == null -> b
+        b == null -> a
+        a.fechaEpochMs >= b.fechaEpochMs -> a
+        else -> b
+    }
+
+    /**
+     * Texto exacto que copia el botón. «Líneas» cuenta las líneas
+     * físicas reales del texto completo que sale del teléfono,
+     * encabezado incluido; sin diagnóstico lo dice claro.
+     */
+    fun textoParaCopiar(version: String, fechaCopia: String,
+                        guardado: Guardado?,
+                        fechaGuardado: String?): String {
+        val cuerpo = if (guardado == null || guardado.lineas.isEmpty())
+            listOf(
+                "Aún no hay un diagnóstico completo guardado.",
+                "Toca «Conectar y revisar» en tu WiFi y vuelve a copiar: " +
+                    "se guardará el diagnóstico completo de esa lectura.")
+        else Parser.sanitizarDiagnostico(guardado.lineas)
+        val origen = if (guardado == null || guardado.lineas.isEmpty())
+            "Sin lectura guardada todavía."
+        else "Diagnóstico completo guardado" +
+            (fechaGuardado?.let { " el $it" } ?: "") + "."
+        val total = 2 + cuerpo.joinToString("\n").lines().size
+        return (listOf(
+            "Configurar Módem Telmex v$version · diagnóstico " +
+                "sanitizado · copiado $fechaCopia",
+            "Sin contraseñas, tokens, serie, MAC, IP ni SSID. " +
+                "$origen Líneas: $total") + cuerpo).joinToString("\n")
     }
 }

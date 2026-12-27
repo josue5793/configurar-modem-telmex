@@ -32,7 +32,7 @@ class MainActivity : Activity() {
 
     private lateinit var store: SecureStore
     private lateinit var raiz: LinearLayout
-    private var diagnosticoActual: List<String> = emptyList()
+    private var diagnosticoGuardado: DiagnosticoPersistente.Guardado? = null
     private var contenedorActualizacion: LinearLayout? = null
     private var releasePendiente: Actualizacion.Release? = null
     private var autoConectar = false
@@ -249,7 +249,7 @@ class MainActivity : Activity() {
                     when (r) {
                         is Resultado.Ok -> { estado.text = ""; resultados.removeAllViews(); mostrar(resultados, r.lectura, demo = false) { conectar() } }
                         is Resultado.Error -> {
-                            diagnosticoActual = r.diagnostico
+                            guardarDiagnostico(r.diagnostico)
                             estado.text = "⚠️ " + r.mensaje
                             resultados.removeAllViews()
                             resultados.addView(boton("Reintentar") { conectar() })
@@ -331,8 +331,8 @@ class MainActivity : Activity() {
                                 runOnUiThread {
                                     botonReiniciar.isEnabled = true
                                     when (r) {
-                                        is ResultadoReinicio.Ok -> { diagnosticoActual = r.diagnostico; estadoReinicio.text = "✅ " + r.mensaje }
-                                        is ResultadoReinicio.Error -> { diagnosticoActual = r.diagnostico; estadoReinicio.text = "⚠️ " + r.mensaje }
+                                        is ResultadoReinicio.Ok -> { guardarDiagnostico(r.diagnostico); estadoReinicio.text = "✅ " + r.mensaje }
+                                        is ResultadoReinicio.Error -> { guardarDiagnostico(r.diagnostico); estadoReinicio.text = "⚠️ " + r.mensaje }
                                     }
                                 }
                             }
@@ -509,30 +509,66 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 0.4.3: último diagnóstico completo, leído de la persistencia
+     * cifrada en cada copia (sobrevive cerrar la app y la caché). */
+    private fun cargarDiagnosticoGuardado(): DiagnosticoPersistente.Guardado? {
+        val aparte = DiagnosticoPersistente.decodificar(
+            store.leer("cache_diagnostico"))
+        val cache = CacheLectura.decodificar(store.leer("cache_lectura"))
+        val deCache = cache?.takeIf { it.diagnostico.isNotEmpty() }?.let {
+            DiagnosticoPersistente.Guardado(it.fechaEpochMs, it.diagnostico)
+        }
+        diagnosticoGuardado = DiagnosticoPersistente.masReciente(aparte, deCache)
+        return diagnosticoGuardado
+    }
+
+    private fun guardarDiagnostico(lineas: List<String>,
+                                   fechaEpochMs: Long = System.currentTimeMillis()) {
+        val limpias = Parser.sanitizarDiagnostico(lineas)
+            .filter { it.isNotBlank() }
+        if (limpias.isEmpty()) return
+        store.guardar("cache_diagnostico",
+            DiagnosticoPersistente.codificar(fechaEpochMs, limpias))
+        diagnosticoGuardado =
+            DiagnosticoPersistente.Guardado(fechaEpochMs, limpias)
+    }
+
     private fun copiarDiagnostico() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        // 0.4.2: encabezado con versión real instalada y redacción
-        // final (IP/MAC/serie/tokens) antes de que salga del teléfono.
-        val fecha = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "MX"))
-            .format(Date())
-        val encabezado = listOf(
-            "Configurar Módem Telmex v${versionInstalada()} · diagnóstico " +
-                "sanitizado · copiado $fecha",
-            "Sin contraseñas, tokens, serie, MAC, IP ni SSID. " +
-                "Líneas: ${diagnosticoActual.size}" +
-                if (diagnosticoActual.isEmpty())
-                    " (aún no hay lectura: toca «Conectar y revisar»)" else "")
-        val texto = (encabezado +
-            Parser.sanitizarDiagnostico(diagnosticoActual)).joinToString("\n")
+        // 0.4.3: siempre el último diagnóstico completo persistido,
+        // nunca el resumen de una línea de la caché vieja. Encabezado
+        // con versión real, fecha de la lectura y líneas reales.
+        val guardado = cargarDiagnosticoGuardado()
+        val formato = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "MX"))
+        val texto = DiagnosticoPersistente.textoParaCopiar(
+            versionInstalada(), formato.format(Date()), guardado,
+            guardado?.let { formato.format(Date(it.fechaEpochMs)) })
         cm.setPrimaryClip(ClipData.newPlainText("diagnostico", texto))
-        Toast.makeText(this, "Diagnóstico copiado. Pégaselo a Lalo en el chat.", Toast.LENGTH_LONG).show()
+        if (guardado == null) {
+            AlertDialog.Builder(this)
+                .setTitle("Aún no hay diagnóstico completo")
+                .setMessage("Copié un aviso claro, pero todavía no hay " +
+                    "una lectura guardada con su diagnóstico. Conecta " +
+                    "en tu WiFi y vuelve a copiar.")
+                .setNegativeButton("Ahora no", null)
+                .setPositiveButton("Conectar y revisar") { _, _ ->
+                    autoConectar = true
+                    pantallaPrincipal()
+                }.show()
+        } else {
+            Toast.makeText(this,
+                "Diagnóstico completo copiado. Pégaselo a Lalo en el chat.",
+                Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun mostrar(contenedor: LinearLayout, lectura: Lectura, demo: Boolean,
                         conservarDiagnostico: Boolean = false,
                         onActualizar: (() -> Unit)? = null) {
         if (!conservarDiagnostico) contenedor.removeAllViews()
-        if (!conservarDiagnostico) diagnosticoActual = lectura.diagnostico
+        // 0.4.3: mostrar caché o demo nunca pisa el último diagnóstico
+        // completo persistido. La lectura fresca se guarda abajo.
+        if (!demo) cargarDiagnosticoGuardado()
         val s = lectura.salud
         if (demo) contenedor.addView(texto("🧪 MODO DEMOSTRACIÓN — datos de ejemplo inventados", Color.parseColor("#FBBF24")))
         val fechaTxt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "MX"))
@@ -600,7 +636,11 @@ class MainActivity : Activity() {
             (s.firmware?.let { " · firmware $it" } ?: ""), suave, 13f))
         contenedor.addView(boton("Copiar diagnóstico para Lalo") { copiarDiagnostico() })
         if (!demo && !lectura.desdeCache) {
+            // Caché y diagnóstico completo juntos, cifrados y con la
+            // fecha de esta lectura; aparte también, por si luego un
+            // error o reinicio deja el diagnóstico más reciente.
             store.guardar("cache_lectura", CacheLectura.codificar(lectura))
+            guardarDiagnostico(lectura.diagnostico, lectura.fechaEpochMs)
             val fecha = SimpleDateFormat("dd/MM HH:mm", Locale("es", "MX")).format(Date())
             store.guardarHistorial("$fecha · RX ${s.rxDbm?.let { "%.1f".format(it) } ?: "?"} dBm · $activos dispositivos activos")
         }

@@ -550,7 +550,7 @@ fun main() {
     afirmar(!Actualizacion.esNueva("v0.4.1", "0.4.1"), "0.4.1 no se reinstala")
 
     // --- 0.4.2: diagnóstico completo + dispositivos tolerante ---
-    afirmar(Actualizacion.VERSION_ACTUAL == "0.4.2", "VERSION_ACTUAL 0.4.2")
+    afirmar(Actualizacion.VERSION_ACTUAL == "0.4.3", "VERSION_ACTUAL 0.4.3")
     afirmar(Actualizacion.esNueva("v0.4.2", "0.4.1"), "0.4.2 nueva sobre 0.4.1")
     afirmar(!Actualizacion.esNueva("v0.4.2", "0.4.2"), "0.4.2 no se reinstala")
     // devicelist como arreglos posicionales con interfaz e IP
@@ -608,6 +608,64 @@ fun main() {
         !redactado.contains("AA:BB") && !redactado.contains("abc123") &&
         !redactado.contains("XYZ999") && !redactado.contains("secreto"),
         "redacción final IP/MAC/token/serie/clave")
+
+    // --- 0.4.3: diagnóstico completo persistido con la caché ---
+    afirmar(Actualizacion.esNueva("v0.4.3", "0.4.2"), "0.4.3 nueva sobre 0.4.2")
+    afirmar(!Actualizacion.esNueva("v0.4.3", "0.4.3"), "0.4.3 no se reinstala")
+    val diagCompleto = listOf(
+        "GET / -> 200 (100 bytes, 10 ms)",
+        "Login cifrado exacto: POST /login.cgi",
+        "Respuesta login cifrado: HTTP 299, X-SID presente",
+        "Tarjeta Fibra: RX -16.6 dBm",
+        "Estructura con salto\ninterno y token=secreto123 IP 192.168.1.254")
+    val lectura043 = Lectura(tableroDisp, dCon.lista ?: emptyList(),
+        diagCompleto, fechaEpochMs = 1766883600000L)
+    val cache043 = CacheLectura.decodificar(
+        CacheLectura.codificar(lectura043))
+    afirmar(cache043?.fechaEpochMs == 1766883600000L,
+        "0.4.3 caché conserva fecha de lectura")
+    afirmar(cache043?.diagnostico?.size == diagCompleto.size &&
+        cache043.diagnostico.first().startsWith("GET /") &&
+        cache043.diagnostico.last().contains("salto\ninterno"),
+        "0.4.3 diagnóstico completo ida y vuelta en caché")
+    afirmar(cache043?.diagnostico?.none {
+        it.contains("Lectura guardada en caché local") } == true,
+        "0.4.3 regresión: no vuelve la línea única de caché")
+    afirmar(cache043?.diagnostico?.joinToString("\n")?.contains("secreto123") == false &&
+        cache043.diagnostico.joinToString("\n").contains("192.168.1.254") == false,
+        "0.4.3 diagnóstico persistido ya sanitizado")
+    // Caché vieja 0.4.2 sin diagnóstico: vacío honesto, no una línea falsa
+    val cacheVieja = CacheLectura.codificar(
+        lectura043.copy(diagnostico = emptyList()))
+        .substringBefore("\n__DIAGNOSTICO_COMPLETO_0_4_3__")
+    afirmar(CacheLectura.decodificar(cacheVieja)?.diagnostico?.isEmpty() == true,
+        "0.4.3 caché vieja sin diagnóstico no inventa resumen")
+    val guardado043 = DiagnosticoPersistente.decodificar(
+        DiagnosticoPersistente.codificar(1766883600000L, diagCompleto))
+    afirmar(guardado043?.fechaEpochMs == 1766883600000L &&
+        guardado043.lineas.size == diagCompleto.size,
+        "0.4.3 diagnóstico aparte persiste con fecha")
+    val textoCopia043 = DiagnosticoPersistente.textoParaCopiar(
+        "0.4.3", "26/12/2026 23:09", guardado043, "26/12/2026 23:08")
+    val lineasReales043 = textoCopia043.lines().size
+    afirmar(textoCopia043.contains("Líneas: $lineasReales043") &&
+        textoCopia043.contains("Diagnóstico completo guardado el 26/12/2026 23:08") &&
+        textoCopia043.contains("Tarjeta Fibra: RX -16.6 dBm"),
+        "0.4.3 copia último completo con líneas reales")
+    afirmar(!textoCopia043.contains("secreto123") &&
+        !textoCopia043.contains("192.168.1.254"),
+        "0.4.3 copia sanitizada")
+    val textoSinDiag = DiagnosticoPersistente.textoParaCopiar(
+        "0.4.3", "26/12/2026 23:09", null, null)
+    afirmar(textoSinDiag.contains("Aún no hay un diagnóstico completo guardado") &&
+        textoSinDiag.contains("Conectar y revisar") &&
+        textoSinDiag.contains("Líneas: ${textoSinDiag.lines().size}"),
+        "0.4.3 sin lectura lo dice claro y ofrece conectar")
+    afirmar(DiagnosticoPersistente.masReciente(
+        DiagnosticoPersistente.Guardado(10L, listOf("viejo")),
+        DiagnosticoPersistente.Guardado(20L, listOf("nuevo"))
+        )?.lineas == listOf("nuevo"),
+        "0.4.3 copia el diagnóstico más reciente")
 
     println("TODAS LAS PRUEBAS PASARON")
 }
