@@ -205,5 +205,86 @@ fun main() {
     afirmar(CryptoLogin.descifrarRespuesta(cifrada, peticion.decKeyB64, peticion.decIvB64)
         == "<html>sesión</html>", "aes_decrypt respuesta")
 
+
+    // --- Corrección captura 0.1.3: 299 + X-SID transiciona a tablero ---
+    afirmar(Parser.sesionAbierta(299, "sid-ejemplo", 200, "<html>overview</html>"),
+        "299 + X-SID + sonda 200 = sesión abierta")
+    afirmar(Parser.sesionAbierta(299, "sid-ejemplo", 200,
+        "<html><input type=\"password\" name=\"nueva_clave\">clave de acceso</html>"),
+        "299 + X-SID manda aunque la sonda mencione clave")
+    afirmar(!Parser.sesionAbierta(299, null, 200, "ok"), "299 sin X-SID no basta")
+    afirmar(!Parser.sesionAbierta(200, "sid", 200, "ok"), "200 sin 299 no es login cifrado")
+    afirmar(!Parser.pareceLogin(
+        "<html><a href=\"password.cgi\">Clave de acceso</a>" +
+        "<input type=\"password\" name=\"nueva\"></html>"),
+        "página autenticada con clave no parece login")
+    afirmar(Parser.pareceLogin(loginNokia), "login real sí parece login")
+    afirmar(!Parser.debeReautenticar(listOf(loginNokia, estado)),
+        "una página útil basta, no reautenticar")
+    afirmar(Parser.debeReautenticar(listOf(loginNokia)), "solo login = reautenticar")
+    afirmar(Parser.debeReautenticar(emptyList()), "sin páginas = reautenticar")
+
+    // --- Fase 2: fixtures sanitizadas tipo panel real ---
+    val equipoFx = """<table>
+        <tr><td>Modelo</td><td>G-1425G-A</td></tr>
+        <tr><td>Versión de software</td><td>3FE49568LJLJ63</td></tr>
+        <tr><td>Tiempo de actividad</td><td>2 h 12 min</td></tr></table>"""
+    val generalFx = """<table>
+        <tr><td>Internet</td><td>Conectado</td></tr>
+        <tr><td>WiFi</td><td>On</td></tr>
+        <tr><td>VoIP</td><td>On</td></tr>
+        <tr><td>Dispositivos</td><td>16</td></tr></table>"""
+    val gponFx = """<table>
+        <tr><td>Potencia óptica recibida</td><td>-16.56 dBm</td></tr>
+        <tr><td>Potencia óptica transmitida</td><td>2.32 dBm</td></tr>
+        <tr><td>Temperatura</td><td>45 °C</td></tr></table>"""
+    val wanFx = """<table>
+        <tr><td>Estado de la conexión</td><td>Conectado</td></tr>
+        <tr><td>Tipo</td><td>PPPoE</td></tr>
+        <tr><td>Dirección IP</td><td>187.1.2.3</td></tr>
+        <tr><td>Puerta de enlace</td><td>187.1.2.1</td></tr>
+        <tr><td>DNS</td><td>8.8.8.8</td></tr></table>"""
+    val lanFx = """<table>
+        <tr><td>SSID 2.4 GHz</td><td>Red-Ejemplo</td></tr>
+        <tr><td>SSID 5 GHz</td><td>Red-Ejemplo-5G</td></tr></table>"""
+    val tablero = Parser.tablero(mapOf(
+        "/device_status.cgi" to equipoFx, "/overview.cgi" to generalFx,
+        "/wan_status.cgi?gpon" to gponFx, "/show_wan_status.cgi?ipv4" to wanFx,
+        "/lan_status.cgi?lan" to lanFx))
+    afirmar(tablero.rxDbm == -16.56 && tablero.txDbm == 2.32, "tablero fibra Rx/Tx")
+    afirmar(tablero.firmware == "3FE49568LJLJ63", "tablero firmware")
+    afirmar(tablero.wanEstado == "Conectado" && tablero.wanTipo == "PPPoE", "tablero WAN")
+    afirmar(tablero.wanIp == "187.1.2.3" && tablero.wanDns == "8.8.8.8", "tablero IP/DNS")
+    afirmar(tablero.wifiOk == true && tablero.voipOk == true, "tablero WiFi/VoIP")
+    afirmar(tablero.totalDispositivosPanel == 16, "tablero total panel")
+    afirmar(tablero.ssid24 == "Red-Ejemplo" && tablero.ssid5 == "Red-Ejemplo-5G", "tablero SSID")
+
+    // Dispositivos con encabezados de banda sin wlan0/wlan1 en la fila
+    val wlanSecciones = """
+        <h2>WiFi 5 GHz</h2><table>
+        <tr><td>Telefono-Ejemplo</td><td>AA:BB:CC:DD:EE:01</td><td>SSID5</td><td>192.168.1.120</td><td>Activo</td></tr></table>
+        <h2>WiFi 2.4 GHz</h2><table>
+        <tr><td>Camara-Ejemplo</td><td>AA:BB:CC:DD:EE:02</td><td>SSID1</td><td>192.168.1.122</td><td>Activo</td></tr></table>
+        <h2>Ethernet</h2><table>
+        <tr><td>Deco-Ejemplo</td><td>AA:BB:CC:DD:EE:03</td><td>eth0</td><td>192.168.1.252</td><td>Activo</td></tr></table>
+    """.trimIndent()
+    val porSeccion = Parser.dispositivos(listOf(wlanSecciones))
+    afirmar(porSeccion.size == 3, "dispositivos por sección")
+    afirmar(porSeccion.first { it.nombre == "Telefono-Ejemplo" }.banda == "5 GHz", "sección 5 GHz")
+    afirmar(porSeccion.first { it.nombre == "Camara-Ejemplo" }.banda == "2.4 GHz", "sección 2.4 GHz")
+    afirmar(porSeccion.first { it.nombre == "Deco-Ejemplo" }.banda == "Cable", "sección cable")
+
+    // Caché con fecha ida y vuelta
+    val lecturaCache = Lectura(tablero, porSeccion, listOf("diag"),
+        fechaEpochMs = 1766880000000L)
+    val vuelta = CacheLectura.decodificar(CacheLectura.codificar(lecturaCache))
+    afirmar(vuelta != null && vuelta.desdeCache, "caché decodifica como caché")
+    afirmar(vuelta!!.fechaEpochMs == 1766880000000L, "caché conserva fecha")
+    afirmar(vuelta.salud.rxDbm == -16.56 && vuelta.dispositivos.size == 3,
+        "caché conserva tablero y dispositivos")
+    afirmar(CacheLectura.decodificar(null) == null, "caché vacía")
+    afirmar(CacheLectura.decodificar("basura")?.dispositivos?.isEmpty() != false,
+        "caché corrupta no truena")
+
     println("TODAS LAS PRUEBAS PASARON")
 }

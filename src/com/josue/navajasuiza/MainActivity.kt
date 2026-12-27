@@ -117,7 +117,7 @@ class MainActivity : Activity() {
     private fun pantallaPrincipal() {
         raiz.removeAllViews()
         raiz.addView(titulo("Configurar Módem Telmex"))
-        raiz.addView(texto("Perfil Casa · Nokia G-1425G-A · login cifrado · solo lectura · v${Actualizacion.VERSION_ACTUAL}", suave, 14f))
+        raiz.addView(texto("Perfil Casa · Nokia G-1425G-A · Fase 2 lectura · v${Actualizacion.VERSION_ACTUAL}", suave, 14f))
 
         val act = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         contenedorActualizacion = act
@@ -146,18 +146,19 @@ class MainActivity : Activity() {
                 )
                 runOnUiThread {
                     when (r) {
-                        is Resultado.Ok -> { estado.text = ""; mostrar(resultados, r.lectura, demo = false) }
+                        is Resultado.Ok -> { estado.text = ""; resultados.removeAllViews(); mostrar(resultados, r.lectura, demo = false) }
                         is Resultado.Error -> {
                             diagnosticoActual = r.diagnostico
                             estado.text = "⚠️ " + r.mensaje
-                            resultados.addView(boton("Copiar diagnóstico para Titi") { copiarDiagnostico() })
+                            // Un solo botón de diagnóstico y uno de demo
+                            // (el de demo ya vive fijo en la pantalla).
+                            resultados.addView(boton("Copiar diagnóstico para Lalo") { copiarDiagnostico() })
                             resultados.addView(texto(
-                                "El diagnóstico incluye código del panel (crypto_page.js, " +
-                                "clave pública y submit()) sin contraseñas ni tokens.",
+                                "El diagnóstico va sanitizado, sin contraseñas ni tokens.",
                                 suave, 13f))
-                            resultados.addView(boton("Ver modo demostración") {
-                                estado.text = ""; mostrar(resultados, Demo.lectura(), demo = true)
-                            })
+                            CacheLectura.decodificar(store.leer("cache_lectura"))?.let { cache ->
+                                mostrar(resultados, cache, demo = false, conservarDiagnostico = true)
+                            }
                         }
                     }
                 }
@@ -167,6 +168,10 @@ class MainActivity : Activity() {
             estado.text = ""; mostrar(resultados, Demo.lectura(), demo = true)
         })
         raiz.addView(resultados)
+        // Caché con fecha: última lectura buena si el módem no responde.
+        CacheLectura.decodificar(store.leer("cache_lectura"))?.let { cache ->
+            mostrar(resultados, cache, demo = false)
+        }
 
         val pinNuevo = campo("PIN nuevo de 4 dígitos (opcional)", clave = true).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
@@ -182,7 +187,7 @@ class MainActivity : Activity() {
         if (hist.isNotEmpty()) {
             raiz.addView(tarjeta(listOf(texto("Historial local", acento)) + hist.take(10).map { texto(it, suave, 14f) }))
         }
-        raiz.addView(texto("Fase 1 · solo lectura: esta app no cambia nada en tu módem.", suave, 13f).apply {
+        raiz.addView(texto("Fase 2 · solo lectura: esta app todavía no cambia nada en tu módem.", suave, 13f).apply {
             gravity = Gravity.CENTER
         })
     }
@@ -341,13 +346,19 @@ class MainActivity : Activity() {
         Toast.makeText(this, "Diagnóstico copiado. Pégaselo a Lalo en el chat.", Toast.LENGTH_LONG).show()
     }
 
-    private fun mostrar(contenedor: LinearLayout, lectura: Lectura, demo: Boolean) {
-        contenedor.removeAllViews()
-        diagnosticoActual = lectura.diagnostico
+    private fun mostrar(contenedor: LinearLayout, lectura: Lectura, demo: Boolean,
+                        conservarDiagnostico: Boolean = false) {
+        if (!conservarDiagnostico) contenedor.removeAllViews()
+        if (!conservarDiagnostico) diagnosticoActual = lectura.diagnostico
         val s = lectura.salud
         if (demo) contenedor.addView(texto("🧪 MODO DEMOSTRACIÓN — datos de ejemplo inventados", Color.parseColor("#FBBF24")))
+        val fechaTxt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "MX"))
+            .format(Date(lectura.fechaEpochMs))
+        contenedor.addView(texto(
+            if (lectura.desdeCache) "🗄️ Última lectura guardada · $fechaTxt (caché, puede no ser de ahora)"
+            else "Lectura de ahora · $fechaTxt", suave, 13f))
         contenedor.addView(tarjeta(listOf(
-            texto("Salud de tu Internet", acento),
+            texto("Tablero · Salud de tu Internet", acento),
             titulo(s.semaforo(), 22f),
             texto("Internet: " + when (s.internetOk) { true -> "conectado ✅"; false -> "sin conexión ❌"; null -> "sin dato" }),
             texto("Fibra recibida (RX): " + (s.rxDbm?.let { "%.1f dBm".format(it) } ?: "sin dato") +
@@ -356,21 +367,36 @@ class MainActivity : Activity() {
             texto("Tiempo encendido: " + (s.uptime ?: "sin dato")),
             texto("Sesión de Internet: " + (s.sesionPppoe ?: "sin dato")),
             texto("Errores: " + (s.errores ?: "sin dato")),
-            texto("Modelo: " + (s.modelo ?: "Nokia G-1425G-A"))
+            texto("Modelo: " + (s.modelo ?: "Nokia G-1425G-A") +
+                (s.firmware?.let { " · firmware $it" } ?: "")),
+            texto("WAN: " + (s.wanEstado ?: "sin dato") +
+                (s.wanTipo?.let { " · $it" } ?: "") +
+                (s.wanIp?.let { " · IP $it" } ?: "")),
+            texto("WiFi: " + when (s.wifiOk) { true -> "activo ✅"; false -> "apagado ❌"; null -> "sin dato" } +
+                "  ·  VoIP: " + when (s.voipOk) { true -> "activo ✅"; false -> "inactivo"; null -> "sin dato" }),
+            texto("Redes: 2.4 GHz " + (s.ssid24 ?: "sin dato") + " · 5 GHz " + (s.ssid5 ?: "sin dato"), suave, 14f)
         )))
         val activos = lectura.dispositivos.count { it.activo }
-        val vistas = mutableListOf<View>(texto("Dispositivos ($activos activos de ${lectura.dispositivos.size})", acento))
+        val porBanda = listOf("5 GHz", "2.4 GHz", "Cable", "WiFi").mapNotNull { b ->
+            val n = lectura.dispositivos.count { it.banda == b && it.activo }
+            if (n > 0) "$b $n" else null
+        }.joinToString(" · ")
+        val vistas = mutableListOf<View>(texto(
+            "Dispositivos ($activos activos de ${lectura.dispositivos.size}" +
+            (if (porBanda.isNotEmpty()) " · $porBanda" else "") + ")", acento))
         if (lectura.dispositivos.isEmpty()) vistas.add(texto("No se reconoció la lista de dispositivos.", suave))
         for (d in lectura.dispositivos) {
             vistas.add(texto(
                 (if (d.activo) "🟢 " else "⚪ ") + d.nombre + " · " + d.tipo + " · " + d.banda +
-                    (d.ip?.let { " · $it" } ?: "") + if (d.activo) "" else " · inactivo",
+                    (d.ip?.let { " · $it" } ?: "") +
+                    (d.ssid?.let { " · $it" } ?: "") + if (d.activo) "" else " · inactivo",
                 if (d.activo) texto else suave, 15f
             ))
         }
         contenedor.addView(tarjeta(vistas))
-        contenedor.addView(boton("Copiar diagnóstico para Titi") { copiarDiagnostico() })
-        if (!demo) {
+        contenedor.addView(boton("Copiar diagnóstico para Lalo") { copiarDiagnostico() })
+        if (!demo && !lectura.desdeCache) {
+            store.guardar("cache_lectura", CacheLectura.codificar(lectura))
             val fecha = SimpleDateFormat("dd/MM HH:mm", Locale("es", "MX")).format(Date())
             store.guardarHistorial("$fecha · RX ${s.rxDbm?.let { "%.1f".format(it) } ?: "?"} dBm · $activos dispositivos activos")
         }

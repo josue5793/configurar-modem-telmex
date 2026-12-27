@@ -12,15 +12,15 @@ KOTLINC="${KOTLINC:-$HOME/workspace/.tools/kotlinc/bin/kotlinc}"
 STDLIB="$HOME/workspace/.tools/kotlinc/lib/kotlin-stdlib.jar"
 BT="$SDK/build-tools/34.0.0"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
-VERSION_CODE="${VERSION_CODE:-4}"
-VERSION_NAME="${VERSION_NAME:-0.1.3}"
+VERSION_CODE="${VERSION_CODE:-5}"
+VERSION_NAME="${VERSION_NAME:-0.2.0}"
 
 rm -rf build
 mkdir -p build/compiled build/classes build/dex
 
 echo "==> Pruebas del parseo"
 "$KOTLINC" src/com/josue/navajasuiza/Models.kt src/com/josue/navajasuiza/Parser.kt \
-  src/com/josue/navajasuiza/Actualizacion.kt src/com/josue/navajasuiza/CryptoLogin.kt test/ParserTest.kt \
+  src/com/josue/navajasuiza/Actualizacion.kt src/com/josue/navajasuiza/CryptoLogin.kt src/com/josue/navajasuiza/CacheLectura.kt test/ParserTest.kt \
   -include-runtime -d build/parser-test.jar
 java -jar build/parser-test.jar
 
@@ -63,9 +63,9 @@ echo "==> Firmando APK (firma de desarrollo)"
 "$BT/apksigner" sign \
   --ks "$KEYSTORE" --ks-key-alias navaja-suiza \
   --ks-pass pass:android --key-pass pass:android \
-  --out build/Configurar-Modem-Telmex-0.1.3.apk build/aligned.apk
+  --out build/Configurar-Modem-Telmex-0.2.0.apk build/aligned.apk
 
 echo "==> Verificando firma"
-"$BT/apksigner" verify --verbose build/Configurar-Modem-Telmex-0.1.3.apk
-ls -lh build/Configurar-Modem-Telmex-0.1.3.apk
-sha256sum build/Configurar-Modem-Telmex-0.1.3.apk
+"$BT/apksigner" verify --verbose build/Configurar-Modem-Telmex-0.2.0.apk
+ls -lh build/Configurar-Modem-Telmex-0.2.0.apk
+sha256sum build/Configurar-Modem-Telmex-0.2.0.apk

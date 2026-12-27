@@ -35,7 +35,7 @@ class NokiaG1425GAdapter : ModemAdapter {
         con.connectTimeout = 8000
         con.readTimeout = 20000
         con.instanceFollowRedirects = true
-        con.setRequestProperty("User-Agent", "ConfigurarModemTelmex/0.1.3 (solo lectura)")
+        con.setRequestProperty("User-Agent", "ConfigurarModemTelmex/${Actualizacion.VERSION_ACTUAL} (solo lectura)")
         con.setRequestProperty("Referer", url.substringBeforeLast("/") + "/")
         val cookieHeader = cookies.cookieStore.cookies.joinToString("; ") { "${it.name}=${it.value}" }
         if (cookieHeader.isNotEmpty()) con.setRequestProperty("Cookie", cookieHeader)
@@ -70,7 +70,7 @@ class NokiaG1425GAdapter : ModemAdapter {
         con.instanceFollowRedirects = false
         con.requestMethod = "POST"
         con.doOutput = true
-        con.setRequestProperty("User-Agent", "ConfigurarModemTelmex/0.1.3 (solo lectura)")
+        con.setRequestProperty("User-Agent", "ConfigurarModemTelmex/${Actualizacion.VERSION_ACTUAL} (solo lectura)")
         con.setRequestProperty("Referer", url.substringBeforeLast("/") + "/")
         con.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
         con.setRequestProperty("X-Requested-With", "XMLHttpRequest")
@@ -167,9 +167,13 @@ class NokiaG1425GAdapter : ModemAdapter {
                     decIvB64 = peticion.decIvB64
                     val (c2, sonda) = runCatching { pedir("$base/overview.cgi") }
                         .getOrElse { -1 to "" }
-                    if (c2 in 200..299 && !Parser.pareceLogin(sonda)) return true
-                    diagnostico.add("Login 299 pero la sonda overview.cgi no confirmó " +
-                        "sesión (HTTP $c2).")
+                    // 299 + X-SID es sesión abierta: no mostrar rechazo
+                    // aunque la sonda sea ambigua (hallazgo captura 0.1.3).
+                    if (Parser.sesionAbierta(codigo, sid, c2, sonda)) {
+                        diagnostico.add("Sesión abierta confirmada (299 + X-SID, sonda HTTP $c2).")
+                        return true
+                    }
+                    diagnostico.add("Login 299 sin X-SID o sonda sin respuesta (HTTP $c2).")
                 }
             }
         }
@@ -232,9 +236,11 @@ class NokiaG1425GAdapter : ModemAdapter {
             }
 
             // Rutas CGI reales del firmware (verificadas en el panel de Josué)
+            // Rutas verificadas en casa 26-dic-2026 (200). La vieja
+            // /show_lan_status.cgi daba 404; la correcta es lan_status?lan.
             val rutasSalud = listOf(
                 "/device_status.cgi", "/overview.cgi", "/wan_status.cgi?gpon",
-                "/show_wan_status.cgi?ipv4", "/show_lan_status.cgi", "/statistics.cgi")
+                "/show_wan_status.cgi?ipv4", "/lan_status.cgi?lan")
             val rutaDispositivos = "/lan_status.cgi?wlan"
 
             fun descargar(rutas: List<String>): MutableMap<String, String> {
@@ -250,8 +256,7 @@ class NokiaG1425GAdapter : ModemAdapter {
 
             var paginas = descargar(rutasSalud + rutaDispositivos)
             // Sesión expirada a mitad de camino: reautenticar una vez
-            if (paginas.values.any { Parser.pareceLogin(it) } ||
-                paginas.values.none { !Parser.pareceLogin(it) }) {
+            if (Parser.debeReautenticar(paginas.values)) {
                 diagnostico.add("Sesión expirada o sin datos: reautenticando…")
                 val (_, login2) = pedir("$base/")
                 if (autenticar(base, usuario, contrasena, login2)) {
@@ -259,18 +264,26 @@ class NokiaG1425GAdapter : ModemAdapter {
                 }
             }
 
-            val htmlsSalud = rutasSalud.mapNotNull { paginas[it] }
-                .filter { !Parser.pareceLogin(it) }
-            val htmlDispositivos = listOfNotNull(paginas[rutaDispositivos], paginas["/show_lan_status.cgi"])
-                .filter { !Parser.pareceLogin(it) }
-            val salud = Parser.salud(htmlsSalud)
-            val dispositivos = Parser.dispositivos(htmlDispositivos)
-            if (salud.rxDbm == null && dispositivos.isEmpty() && salud.uptime == null) {
+            val utiles = paginas.filterValues { !Parser.pareceLogin(it) }
+            val salud = Parser.tablero(utiles)
+            val dispositivos = Parser.dispositivos(
+                listOfNotNull(utiles[rutaDispositivos], utiles["/overview.cgi"]))
+            // Registro sanitizado: conteos y semáforo, sin IP/MAC/SSID.
+            diagnostico.add("Lectura Fase 2: páginas útiles ${utiles.size}, " +
+                "dispositivos ${dispositivos.size} " +
+                "(2.4 GHz ${dispositivos.count { it.banda == "2.4 GHz" }}, " +
+                "5 GHz ${dispositivos.count { it.banda == "5 GHz" }}, " +
+                "cable ${dispositivos.count { it.banda == "Cable" }}), " +
+                "RX ${salud.rxDbm?.let { "%.1f dBm".format(it) } ?: "sin dato"}, " +
+                "WAN ${salud.wanEstado ?: "sin dato"}.")
+            if (utiles.isEmpty()) {
                 return Resultado.Error(
-                    "Entré al módem pero no reconocí los datos en sus páginas CGI. " +
-                        "Usa «Copiar diagnóstico» y mándaselo a Lalo para ajustar el adaptador.",
+                    "La sesión abrió pero el módem no entregó páginas de estado. " +
+                        "Usa «Copiar diagnóstico» y mándaselo a Lalo.",
                     diagnostico.toList())
             }
+            // Sesión abierta con datos parciales = tablero con «sin dato»,
+            // nunca mensaje de rechazo pegado.
             return Resultado.Ok(Lectura(salud, dispositivos, diagnostico.toList()))
         } catch (e: UnknownHostException) {
             return Resultado.Error("No estás en la red de Casa: no se encontró el módem en $host.", diagnostico.toList())
