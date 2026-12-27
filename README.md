@@ -16,11 +16,17 @@ Josué ese mismo día.
   cifra con AES-CBC + RSA PKCS#1 v1.5 hacia `/login.cgi`; la app replica
   la receta exacta del diagnóstico y obtuvo **299 + X-SID**, con las
   páginas de estado en 200. Un solo intento por toque.
-- **Fase 2 lectura:** dashboard con fibra Rx/Tx, WAN, WiFi/VoIP, SSID,
-  equipo y dispositivos por banda; caché cifrada con fecha. En la
-  primera prueba real el tablero salió «sin dato» porque el parser no
-  coincidía con el HTML verdadero; la 0.3.0 trae parser tolerante y
-  diagnóstico de estructura sanitizado para afinarlo con evidencia.
+- **Método sección por sección** (desde la 0.3.1): se construye una
+  sección, Josué la prueba en su WiFi y, si pasa, se agrega la
+  siguiente. Dashboard en tarjetas identificables aprobado.
+- **0.3.1 sección 1, fibra óptica:** tarjeta y pantalla de fibra con
+  datos reales parseados por las etiquetas exactas de
+  `wan_status.cgi?gpon` («Nivel de Señal Óptica en Recepción Usando
+  1490 nm» = RX, transmisión 1310 nm = TX, umbrales del propio módem
+  para el semáforo, temperatura, corriente y voltaje). Corregido el
+  falso «sin conexión» reconociendo «Estado de Internet» = On y
+  «Estado del Servicio WAN» = Activo. Las demás tarjetas muestran lo
+  ya leído o «en construcción».
 - **0.3.0:** entrada con **huella** como desbloqueo principal (PIN y
   clave del módem de respaldo, interruptor en Ajustes), **dashboard
   organizado** por tarjetas (Resumen, Fibra, Internet/WAN, WiFi, Equipo,
@@ -30,7 +36,8 @@ Josué ese mismo día.
   reinicio no se probó contra el módem real desde el entorno de
   construcción; la prueba es de Josué en su teléfono.
 
-Detalle en `documentacion/version-0-3-0.md`,
+Detalle en `documentacion/version-0-3-1-fibra.md`,
+`documentacion/version-0-3-0.md`,
 `documentacion/fase-2-lectura-0-2-0.md` y
 `documentacion/login-cifrado-0-1-3.md`. Mapa completo del panel en
 `documentacion/mapa-interfaz-modem.md`, diseño en

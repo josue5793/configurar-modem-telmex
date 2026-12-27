@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private var diagnosticoActual: List<String> = emptyList()
     private var contenedorActualizacion: LinearLayout? = null
     private var releasePendiente: Actualizacion.Release? = null
+    private var autoConectar = false
 
     private val fondo = Color.parseColor("#0B2A3A")
     private val tarjeta = Color.parseColor("#11445C")
@@ -89,6 +90,15 @@ class MainActivity : Activity() {
         setBackgroundColor(tarjeta); setPadding(32, 24, 32, 24)
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 12, 0, 12) }
         vistas.forEach { addView(it) }
+    }
+
+    private fun fila(vararg vistas: View): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        layoutParams = LinearLayout.LayoutParams(-1, -2)
+        vistas.forEach { v ->
+            v.layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(6, 6, 6, 6) }
+            addView(v)
+        }
     }
 
     private fun pantallaBienvenida() {
@@ -217,7 +227,7 @@ class MainActivity : Activity() {
             // Caché inmediata mientras actualiza (no borrarla al conectar).
             if (resultados.childCount == 0)
                 CacheLectura.decodificar(store.leer("cache_lectura"))?.let {
-                    mostrar(resultados, it, demo = false)
+                    mostrar(resultados, it, demo = false) { conectar() }
                 }
             val adaptador = NokiaG1425GAdapter()
             adaptadorActual = adaptador
@@ -237,7 +247,7 @@ class MainActivity : Activity() {
                     botonConectar.isEnabled = true
                     visibilityCancelar(false)
                     when (r) {
-                        is Resultado.Ok -> { estado.text = ""; resultados.removeAllViews(); mostrar(resultados, r.lectura, demo = false) }
+                        is Resultado.Ok -> { estado.text = ""; resultados.removeAllViews(); mostrar(resultados, r.lectura, demo = false) { conectar() } }
                         is Resultado.Error -> {
                             diagnosticoActual = r.diagnostico
                             estado.text = "⚠️ " + r.mensaje
@@ -248,20 +258,21 @@ class MainActivity : Activity() {
                                 "El diagnóstico va sanitizado, sin contraseñas ni tokens.",
                                 suave, 13f))
                             CacheLectura.decodificar(store.leer("cache_lectura"))?.let { cache ->
-                                mostrar(resultados, cache, demo = false, conservarDiagnostico = true)
+                                mostrar(resultados, cache, demo = false, conservarDiagnostico = true) { conectar() }
                             }
                         }
                     }
                 }
             }
         }
+        if (autoConectar) { autoConectar = false; conectar() }
         raiz.addView(boton("Ver modo demostración") {
             estado.text = ""; mostrar(resultados, Demo.lectura(), demo = true)
         })
         raiz.addView(resultados)
         // Caché con fecha: última lectura buena si el módem no responde.
         CacheLectura.decodificar(store.leer("cache_lectura"))?.let { cache ->
-            mostrar(resultados, cache, demo = false)
+            mostrar(resultados, cache, demo = false) { conectar() }
         }
 
         val pinNuevo = campo("PIN nuevo de 4 dígitos (opcional)", clave = true).apply {
@@ -500,7 +511,8 @@ class MainActivity : Activity() {
     }
 
     private fun mostrar(contenedor: LinearLayout, lectura: Lectura, demo: Boolean,
-                        conservarDiagnostico: Boolean = false) {
+                        conservarDiagnostico: Boolean = false,
+                        onActualizar: (() -> Unit)? = null) {
         if (!conservarDiagnostico) contenedor.removeAllViews()
         if (!conservarDiagnostico) diagnosticoActual = lectura.diagnostico
         val s = lectura.salud
@@ -510,38 +522,33 @@ class MainActivity : Activity() {
         contenedor.addView(texto(
             if (lectura.desdeCache) "🗄️ Última lectura guardada · $fechaTxt (caché, puede no ser de ahora)"
             else "Lectura de ahora · $fechaTxt", suave, 13f))
-        // Dashboard organizado por tarjetas/secciones
+        // Dashboard en tarjetas identificables (maqueta aprobada).
+        // Método sección por sección: Fibra ya con datos reales; las
+        // demás muestran lo ya leído o «en construcción», sin inventar.
         contenedor.addView(texto("Dashboard", acento, 18f))
-        contenedor.addView(tarjeta(listOf(
-            texto("Resumen", acento),
-            titulo(s.semaforo(), 22f),
-            texto("Internet: " + when (s.internetOk) { true -> "conectado ✅"; false -> "sin conexión ❌"; null -> "sin dato" }),
-            texto("Tiempo encendido: " + (s.uptime ?: "sin dato"), suave, 14f))))
-        contenedor.addView(tarjeta(listOf(
-            texto("Fibra óptica", acento),
-            texto("Recibida (RX): " + (s.rxDbm?.let { "%.1f dBm".format(it) } ?: "sin dato")),
-            texto("Enviada (TX): " + (s.txDbm?.let { "%.1f dBm".format(it) } ?: "sin dato")),
-            texto("Lo normal en RX es entre −8 y −25 dBm. Más cerca de cero, mejor.", suave, 13f),
-            texto("Temperatura óptica: " + (s.temperaturaOptica ?: "sin dato"), suave, 14f),
-            texto("Errores: " + (s.errores ?: "sin dato"), suave, 14f))))
-        contenedor.addView(tarjeta(listOf(
-            texto("Internet · WAN", acento),
-            texto("Estado: " + (s.wanEstado ?: "sin dato") + (s.wanTipo?.let { " · $it" } ?: "")),
-            texto("Sesión PPPoE: " + (s.sesionPppoe ?: "sin dato"), suave, 14f),
-            texto("IP pública: " + (s.wanIp ?: "sin dato"), suave, 14f),
-            texto("Puerta de enlace: " + (s.wanGateway ?: "sin dato") +
-                " · DNS: " + (s.wanDns ?: "sin dato"), suave, 14f))))
-        contenedor.addView(tarjeta(listOf(
-            texto("WiFi", acento),
-            texto("Estado: " + when (s.wifiOk) { true -> "activo ✅"; false -> "apagado ❌"; null -> "sin dato" } +
-                "  ·  VoIP: " + when (s.voipOk) { true -> "activo ✅"; false -> "inactivo"; null -> "sin dato" }),
-            texto("2.4 GHz: " + (s.ssid24 ?: "sin dato")),
-            texto("5 GHz: " + (s.ssid5 ?: "sin dato")))))
-        contenedor.addView(tarjeta(listOf(
-            texto("Equipo", acento),
-            texto("Modelo: " + (s.modelo ?: "Nokia G-1425G-A")),
-            texto("Firmware: " + (s.firmware ?: "sin dato"), suave, 14f),
-            texto("Dispositivos según panel: " + (s.totalDispositivosPanel?.toString() ?: "sin dato"), suave, 14f))))
+        val tarjetaFibra = tarjeta(listOf(
+            texto("FIBRA ÓPTICA", acento, 13f),
+            titulo(s.rxDbm?.let { "%.1f dBm".format(it) } ?: "sin dato", 24f),
+            texto(s.semaforo(), suave, 13f),
+            texto("TX " + (s.txDbm?.let { "%.1f dBm".format(it) } ?: "sin dato") +
+                " · Toca para ver el detalle", suave, 13f)))
+        tarjetaFibra.setOnClickListener { pantallaFibra(lectura, demo, onActualizar) }
+        val tarjetaInternet = tarjeta(listOf(
+            texto("INTERNET", acento, 13f),
+            titulo(when (s.internetOk) { true -> "Conectado"; false -> "Sin conexión"; null -> "sin dato" }, 24f),
+            texto((s.wanTipo ?: "WAN") + (s.wanEstado?.let { " · $it" } ?: ""), suave, 13f),
+            texto("Tiempo encendido: " + (s.uptime ?: "sin dato"), suave, 13f)))
+        contenedor.addView(fila(tarjetaFibra, tarjetaInternet))
+        fun conteo(banda: String) = lectura.dispositivos.count { it.banda == banda && it.activo }
+        contenedor.addView(fila(
+            tarjeta(listOf(
+                texto("WI-FI 2.4 GHZ", acento, 13f),
+                titulo(conteo("2.4 GHz").toString(), 24f),
+                texto("dispositivos" + (s.ssid24?.let { " · $it" } ?: " · en construcción"), suave, 13f))),
+            tarjeta(listOf(
+                texto("WI-FI 5 GHZ", acento, 13f),
+                titulo(conteo("5 GHz").toString(), 24f),
+                texto("dispositivos" + (s.ssid5?.let { " · $it" } ?: " · en construcción"), suave, 13f)))))
         val activos = lectura.dispositivos.count { it.activo }
         val porBanda = listOf("5 GHz", "2.4 GHz", "Cable", "WiFi").mapNotNull { b ->
             val n = lectura.dispositivos.count { it.banda == b && it.activo }
@@ -560,11 +567,54 @@ class MainActivity : Activity() {
             ))
         }
         contenedor.addView(tarjeta(vistas))
+        contenedor.addView(fila(
+            tarjeta(listOf(texto("WiFi", texto, 15f), texto("en construcción", suave, 12f))),
+            tarjeta(listOf(texto("Control", texto, 15f), texto("en construcción", suave, 12f))),
+            tarjeta(listOf(texto("Reiniciar", acento, 15f), texto("en Mantenimiento ↓", suave, 12f)))))
+        contenedor.addView(texto("Equipo: " + (s.modelo ?: "Nokia G-1425G-A") +
+            (s.firmware?.let { " · firmware $it" } ?: ""), suave, 13f))
         contenedor.addView(boton("Copiar diagnóstico para Lalo") { copiarDiagnostico() })
         if (!demo && !lectura.desdeCache) {
             store.guardar("cache_lectura", CacheLectura.codificar(lectura))
             val fecha = SimpleDateFormat("dd/MM HH:mm", Locale("es", "MX")).format(Date())
             store.guardarHistorial("$fecha · RX ${s.rxDbm?.let { "%.1f".format(it) } ?: "?"} dBm · $activos dispositivos activos")
         }
+    }
+
+    /** Sección 1 (0.3.1): estado de la fibra óptica con datos reales. */
+    private fun pantallaFibra(lectura: Lectura, demo: Boolean, onActualizar: (() -> Unit)?) {
+        val s = lectura.salud
+        raiz.removeAllViews()
+        raiz.addView(boton("← Volver al dashboard") { pantallaPrincipal() })
+        raiz.addView(titulo("Fibra óptica"))
+        if (demo) raiz.addView(texto("🧪 MODO DEMOSTRACIÓN — datos de ejemplo", Color.parseColor("#FBBF24")))
+        val fechaTxt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "MX"))
+            .format(Date(lectura.fechaEpochMs))
+        raiz.addView(texto(
+            if (lectura.desdeCache) "🗄️ Última lectura guardada · $fechaTxt"
+            else "Lectura de ahora · $fechaTxt", suave, 13f))
+        raiz.addView(tarjeta(listOf(
+            texto("SEÑAL RECIBIDA (RX · 1490 nm)", acento, 13f),
+            titulo(s.rxDbm?.let { "%.1f dBm".format(it) } ?: "sin dato", 34f),
+            texto(s.semaforo(), suave, 15f),
+            texto("Umbrales del módem: " +
+                (s.umbralInferiorDbm?.let { "%.1f".format(it) } ?: "sin dato") + " a " +
+                (s.umbralSuperiorDbm?.let { "%.1f dBm".format(it) } ?: "sin dato"), suave, 13f))))
+        raiz.addView(fila(
+            tarjeta(listOf(
+                texto("ENVIADA (TX · 1310 nm)", acento, 13f),
+                titulo(s.txDbm?.let { "%.1f dBm".format(it) } ?: "sin dato", 22f))),
+            tarjeta(listOf(
+                texto("TEMPERATURA", acento, 13f),
+                titulo(s.temperaturaOptica ?: "sin dato", 22f)))))
+        raiz.addView(tarjeta(listOf(
+            texto("Detalle del módulo óptico", acento),
+            texto("Corriente del láser: " + (s.corrienteLaserUa?.let { "$it uA" } ?: "sin dato"), suave, 14f),
+            texto("Voltaje: " + (s.voltajeOpticoUv?.let { "$it uV" } ?: "sin dato"), suave, 14f),
+            texto("Fuente: página de estado GPON del panel, solo lectura.", suave, 13f))))
+        if (onActualizar != null) raiz.addView(boton("Actualizar lectura") {
+            autoConectar = true; pantallaPrincipal()
+        })
+        raiz.addView(boton("Copiar diagnóstico para Lalo") { copiarDiagnostico() })
     }
 }

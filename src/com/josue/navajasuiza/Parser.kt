@@ -68,9 +68,9 @@ object Parser {
             .findAll(texto).mapNotNull { it.groupValues[1].replace(',', '.').toDoubleOrNull() }.toList()
         return Salud(
             internetOk = internet,
-            rxDbm = numeroCerca(texto, listOf("Potencia óptica recibida", "Potencia optica recibida", "Potencia recibida", "Received Optical Power", "Rx Power", "RX", "Recepción", "Recepcion", "Nivel óptico recibido", "Nivel optico recibido"))
+            rxDbm = numeroCerca(texto, listOf("Nivel de Señal Óptica en Recepción Usando 1490 nm", "Nivel de Señal Óptica en Recepción", "Potencia óptica recibida", "Potencia optica recibida", "Potencia recibida", "Received Optical Power", "Rx Power", "RX", "Recepción", "Recepcion", "Nivel óptico recibido", "Nivel optico recibido"))
                 ?: dbms.firstOrNull { it in -35.0..-5.0 },
-            txDbm = numeroCerca(texto, listOf("Potencia óptica transmitida", "Potencia optica transmitida", "Potencia enviada", "Transmitted Optical Power", "Tx Power", "TX", "Transmisión", "Transmision"))
+            txDbm = numeroCerca(texto, listOf("Nivel de Señal Óptica en Transmisión Usando 1310 nm", "Nivel de Señal Óptica en Transmisión", "Potencia óptica transmitida", "Potencia optica transmitida", "Potencia enviada", "Transmitted Optical Power", "Tx Power", "TX", "Transmisión", "Transmision"))
                 ?: dbms.firstOrNull { it in -5.0..10.0 },
             uptime = valorTras(texto, listOf("Tiempo de actividad", "Tiempo de funcionamiento", "System Up Time", "System Uptime", "Uptime", "Tiempo encendido")),
             sesionPppoe = valorTras(texto, listOf("Duración de la sesión", "Duracion de la sesion", "Tiempo de conexión PPPoE", "Tiempo de conexion PPPoE", "Sesión PPPoE", "Sesion PPPoE"))
@@ -165,30 +165,50 @@ object Parser {
         val lan = txt("/lan_status.cgi?lan")
         val todo = listOf(equipo, general, gpon, wan, lan).joinToString("\n")
         val base = salud(listOf(todo))
+        // 0.3.1 etiquetas exactas verificadas en el panel real:
+        // overview «Estado de Internet» = On; WAN «Estado del Servicio
+        // WAN» = Activo. «Conectado» solo vive en el pie del marco y su
+        // ausencia marcaba falso «sin conexión».
+        val estadoInternet = valorTras(general, listOf("Estado de Internet"))?.lowercase()
+        val estadoWanReal = valorTras(wan, listOf("Estado del Servicio WAN"))
+        val internetReal: Boolean? = when {
+            estadoInternet == "on" || estadoWanReal?.lowercase() == "activo" -> true
+            estadoInternet == "off" || estadoWanReal?.lowercase() in listOf("inactivo", "desactivado") -> false
+            else -> base.internetOk
+        }
         val totalPanel = Regex("(?i)(?:dispositivos|devices)[^0-9]{0,30}(\\d{1,3})")
             .find(general)?.groupValues?.get(1)?.toIntOrNull()
         return base.copy(
+            internetOk = internetReal,
             firmware = valorTras(equipo, listOf("Versión de software", "Version de software",
                 "Software Version", "Firmware", "Versión del firmware", "Version del firmware")),
-            wanEstado = valorTras(wan, listOf("Estado de la conexión", "Estado de la conexion",
-                "Connection Status", "Estado WAN", "Estado")) ?: if (base.internetOk == true) "Conectado" else null,
-            wanTipo = when {
+            wanEstado = estadoWanReal ?: valorTras(wan, listOf("Estado de la conexión", "Estado de la conexion",
+                "Connection Status", "Estado WAN")) ?: if (internetReal == true) "Activo" else null,
+            wanTipo = valorTras(wan, listOf("Modo de Conexión", "Modo de Conexion")) ?: when {
                 wan.contains("PPPoE", true) -> "PPPoE"
                 wan.contains("DHCP", true) -> "DHCP"
                 else -> null
             },
             wanIp = valorTras(wan, listOf("Dirección IP", "Direccion IP", "IP Address", "IP pública", "IP publica"))
                 ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value } ?: ipPublica(wan),
-            wanGateway = valorTras(wan, listOf("Puerta de enlace", "Gateway", "Default Gateway"))
+            wanGateway = valorTras(wan, listOf("Gateway", "Puerta de enlace", "Default Gateway"))
                 ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value },
-            wanDns = valorTras(wan, listOf("DNS", "Servidor DNS", "DNS Server"))
+            wanDns = valorTras(wan, listOf("DNS Primario", "DNS", "Servidor DNS", "DNS Server"))
                 ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value },
             wifiOk = siNo(general, listOf("WiFi", "WLAN", "Inalámbrico", "Inalambrico")),
             voipOk = siNo(general, listOf("VoIP", "Voz", "Teléfono", "Telefono")),
             totalDispositivosPanel = totalPanel,
             ssid24 = valorTras(lan, listOf("SSID 2.4 GHz", "SSID 2.4GHz", "Red 2.4 GHz")),
             ssid5 = valorTras(lan, listOf("SSID 5 GHz", "SSID 5GHz", "Red 5 GHz")),
-            temperaturaOptica = valorTras(gpon, listOf("Temperatura", "Temperature"))
+            uptime = valorTras(wan, listOf("Tiempo de actividad")) ?: base.uptime,
+            temperaturaOptica = valorTras(gpon, listOf("Temperatura del Módulo Óptico", "Temperatura", "Temperature"))
+                ?.let { Regex("-?\\d+[.,]\\d+|-?\\d+").find(it)?.value?.plus(" °C") },
+            umbralInferiorDbm = numeroCerca(gpon, listOf("Valor Inferior del Umbral de Señal Óptica")),
+            umbralSuperiorDbm = numeroCerca(gpon, listOf("Valor Superior del Umbral de Señal Óptica")),
+            corrienteLaserUa = valorTras(gpon, listOf("Corriente del Láser del Módulo Óptico"))
+                ?.let { Regex("\\d+").find(it)?.value },
+            voltajeOpticoUv = valorTras(gpon, listOf("Voltaje del Módulo Óptico"))
+                ?.let { Regex("\\d+").find(it)?.value }
         )
     }
 

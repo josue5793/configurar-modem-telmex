@@ -298,5 +298,49 @@ fun main() {
     val estructura = Parser.estructura(mapOf("/reboot.cgi" to rebootFx))
     afirmar(estructura.isNotEmpty(), "diagnóstico de estructura")
 
+
+    // --- 0.3.1: etiquetas EXACTAS verificadas en el panel real ---
+    val gponReal = """<table>
+        <tr><td>Número de Serie</td><td>NO-MOSTRAR</td></tr>
+        <tr><td>Corriente del Láser del Módulo Óptico:</td><td>12345 uA</td></tr>
+        <tr><td>Voltaje del Módulo Óptico:</td><td>3301234 uV</td></tr>
+        <tr><td>Temperatura del Módulo Óptico:</td><td>45.5 °C</td></tr>
+        <tr><td>Nivel de Señal Óptica en Recepción Usando 1490 nm:</td><td>-16.56 dBm</td></tr>
+        <tr><td>Nivel de Señal Óptica en Transmisión Usando 1310 nm:</td><td>2.32 dBm</td></tr>
+        <tr><td>Valor Inferior del Umbral de Señal Óptica:</td><td>-28.0 dBm</td></tr>
+        <tr><td>Valor Superior del Umbral de Señal Óptica:</td><td>-8.0 dBm</td></tr></table>"""
+    val overviewReal = """<table>
+        <tr><td>Estado de Internet</td><td>On</td></tr></table>
+        <p>sin conexión en el pie no debe mandar</p>"""
+    val wanReal = """<table>
+        <tr><td>Estado del Servicio WAN</td><td>Activo</td></tr>
+        <tr><td>Modo de Conexión</td><td>PPPoE</td></tr>
+        <tr><td>Tiempo de actividad</td><td>3 días, 4 h</td></tr>
+        <tr><td>Gateway</td><td>187.1.2.1</td></tr>
+        <tr><td>DNS Primario</td><td>8.8.8.8</td></tr>
+        <tr><td>DNS Secundario</td><td>8.8.4.4</td></tr></table>"""
+    val fibra = Parser.tablero(mapOf(
+        "/overview.cgi" to overviewReal,
+        "/wan_status.cgi?gpon" to gponReal,
+        "/show_wan_status.cgi?ipv4" to wanReal))
+    afirmar(fibra.rxDbm == -16.56, "RX etiqueta exacta 1490 nm")
+    afirmar(fibra.txDbm == 2.32, "TX etiqueta exacta 1310 nm")
+    afirmar(fibra.umbralInferiorDbm == -28.0 && fibra.umbralSuperiorDbm == -8.0,
+        "umbrales del módem")
+    afirmar(fibra.temperaturaOptica == "45.5 °C", "temperatura exacta sin cruce")
+    afirmar(fibra.corrienteLaserUa == "12345", "corriente láser uA")
+    afirmar(fibra.voltajeOpticoUv == "3301234", "voltaje uV")
+    afirmar(fibra.semaforo().contains("sana"), "semáforo dentro de umbrales")
+    afirmar(fibra.internetOk == true, "On/Activo corrige falso sin conexión")
+    afirmar(fibra.wanEstado == "Activo" && fibra.wanTipo == "PPPoE", "WAN exacto")
+    afirmar(fibra.uptime == "3 días, 4 h", "tiempo de actividad WAN")
+    afirmar(fibra.wanGateway == "187.1.2.1" && fibra.wanDns == "8.8.8.8", "gateway/DNS primario")
+    afirmar(fibra.copy(rxDbm = -29.5).semaforo().contains("justa"), "semáforo amarillo cerca del umbral")
+    afirmar(fibra.copy(rxDbm = -32.0).semaforo().contains("débil"), "semáforo rojo bajo umbral")
+    val cacheFibra = CacheLectura.decodificar(CacheLectura.codificar(
+        Lectura(fibra, emptyList(), emptyList(), fechaEpochMs = 1L)))
+    afirmar(cacheFibra?.salud?.umbralInferiorDbm == -28.0 &&
+        cacheFibra.salud.corrienteLaserUa == "12345", "caché conserva fibra 0.3.1")
+
     println("TODAS LAS PRUEBAS PASARON")
 }

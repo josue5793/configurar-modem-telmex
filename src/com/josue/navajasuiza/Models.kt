@@ -20,13 +20,31 @@ data class Salud(
     val totalDispositivosPanel: Int? = null,
     val ssid24: String? = null,
     val ssid5: String? = null,
-    val temperaturaOptica: String? = null
+    val temperaturaOptica: String? = null,
+    // 0.3.1: fibra por etiquetas exactas de wan_status.cgi?gpon
+    val umbralInferiorDbm: Double? = null,
+    val umbralSuperiorDbm: Double? = null,
+    val corrienteLaserUa: String? = null,
+    val voltajeOpticoUv: String? = null
 ) {
-    fun semaforo(): String = when {
-        rxDbm == null -> "⚪ Sin dato de fibra"
-        rxDbm >= -25.0 -> "🟢 Fibra sana"
-        rxDbm >= -28.0 -> "🟡 Fibra justa, vigilar"
-        else -> "🔴 Fibra débil, reportar a Telmex"
+    /** Semáforo según los umbrales que reporta el propio módem. */
+    fun semaforo(): String {
+        val rx = rxDbm ?: return "⚪ Sin dato de fibra"
+        val inf = umbralInferiorDbm; val sup = umbralSuperiorDbm
+        if (inf != null && sup != null) {
+            val fuera = when { rx < inf -> inf - rx; rx > sup -> rx - sup; else -> 0.0 }
+            return when {
+                fuera == 0.0 -> "🟢 Fibra sana"
+                fuera <= 2.0 -> "🟡 Fibra justa, vigilar"
+                rx < inf -> "🔴 Fibra débil, reportar a Telmex"
+                else -> "🔴 Señal fuera de umbral, reportar a Telmex"
+            }
+        }
+        return when {
+            rx >= -25.0 -> "🟢 Fibra sana"
+            rx >= -28.0 -> "🟡 Fibra justa, vigilar"
+            else -> "🔴 Fibra débil, reportar a Telmex"
+        }
     }
 }
 

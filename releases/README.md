@@ -1,9 +1,9 @@
 # Releases
 
-Configurar Módem Telmex 0.3.0 — huella, dashboard organizado y reinicio
-del módem en Mantenimiento con confirmación reforzada. Incluye el avance
-de lectura: progreso, timeouts, parser tolerante y diagnóstico de
-estructura sanitizado.
+Configurar Módem Telmex 0.3.1 — sección 1: fibra óptica con datos
+reales por etiquetas exactas de `wan_status.cgi?gpon`, semáforo según
+umbrales del módem, dashboard en tarjetas y corrección del falso
+«sin conexión» (On/Activo). Método sección por sección.
 El APK también se publica en GitHub Releases como latest.
-Misma firma de desarrollo que 0.1.x/0.2.0: se instala encima.
-Detalle en `documentacion/version-0-3-0.md`.
+Misma firma de desarrollo que 0.1.x–0.3.0: se instala encima.
+Detalle en `documentacion/version-0-3-1-fibra.md`.

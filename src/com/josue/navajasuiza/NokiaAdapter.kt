@@ -385,7 +385,9 @@ class NokiaG1425GAdapter : ModemAdapter {
 
 object Demo {
     fun lectura(): Lectura = Lectura(
-        Salud(true, -16.6, 2.3, "7 días, 6 h", "5 h 28 min", "0", "G-1425G-A"),
+        Salud(true, -16.6, 2.3, "7 días, 6 h", "5 h 28 min", null, "G-1425G-A",
+            temperaturaOptica = "45.0 °C", umbralInferiorDbm = -28.0,
+            umbralSuperiorDbm = -8.0, corrienteLaserUa = "12000", voltajeOpticoUv = "3300000"),
         listOf(
             Dispositivo("Telefono-Ejemplo", "Teléfono", "5 GHz", "192.168.1.120", true),
             Dispositivo("TV-Ejemplo", "Televisión", "5 GHz", "192.168.1.121", true),
