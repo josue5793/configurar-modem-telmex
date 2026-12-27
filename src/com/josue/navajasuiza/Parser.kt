@@ -151,6 +151,216 @@ object Parser {
         Regex("\\b(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})\\b").findAll(texto)
             .map { it.value }.firstOrNull { !it.startsWith("192.168.") && !it.startsWith("10.") && it != "0.0.0.0" && !it.endsWith(".255") }
 
+    // ---- 0.3.3: valores en variables JS, etiquetas pintadas por translate.js ----
+    // Diagnóstico real 0.3.2: wan_status.cgi?gpon 200 sin etiquetas,
+    // vars gpon_status/rxsignal/txsignal/to_dbm/to_V/to_A/to_T/
+    // rxPowLow/rxPowUp; WAN solo etiquetas BRAS, vars wan_conns/
+    // uplink_status/bras_info. El HTML crudo no trae el español.
+
+    /** Valor crudo asignado a una variable JS (objeto, arreglo, cadena,
+     *  número o expresión), respetando comillas y llaves anidadas. */
+    fun asignacionJs(html: String, nombre: String): String? {
+        val re = Regex("(?i)\\b(?:var|let|const)\\s+" + Regex.escape(nombre) + "\\s*=\\s*")
+        val m = re.find(html) ?: Regex("(?i)(?<![\\w.])" + Regex.escape(nombre) + "\\s*=\\s*(?!=)")
+            .find(html) ?: return null
+        var i = m.range.last + 1
+        val inicio = i
+        var nivel = 0
+        var comilla: Char? = null
+        while (i < html.length) {
+            val c = html[i]
+            if (comilla != null) {
+                if (c == '\\') i++
+                else if (c == comilla) comilla = null
+            } else when (c) {
+                '"', '\'' -> comilla = c
+                '[', '{', '(' -> nivel++
+                ']', '}', ')' -> if (nivel == 0) return html.substring(inicio, i).trim() else nivel--
+                ';', '\n' -> if (nivel == 0) return html.substring(inicio, i).trim()
+            }
+            i++
+        }
+        return html.substring(inicio).trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun numerosJs(texto: String): List<Double> =
+        Regex("-?\\d+(?:[.,]\\d+)?").findAll(texto)
+            .mapNotNull { it.value.replace(',', '.').toDoubleOrNull() }.toList()
+
+    private fun cadenasJs(texto: String): List<String> =
+        Regex("[\"']([^\"'\\n]{0,120})[\"']").findAll(texto).map { it.groupValues[1] }.toList()
+
+    /** Campo de objeto JS por clave: valor cadena o número tras `clave:`/`clave=`. */
+    private fun campoJs(texto: String, claves: List<String>): String? {
+        for (clave in claves) {
+            val re = Regex("(?i)[\"']?" + Regex.escape(clave) +
+                "[\"']?\\s*[:=]\\s*(?:[\"']([^\"']{1,80})[\"']|(-?\\d+(?:[.,]\\d+)?))")
+            val m = re.find(texto) ?: continue
+            return (m.groupValues[1].ifEmpty { m.groupValues[2] }).trim()
+        }
+        return null
+    }
+
+    /**
+     * dBm desde variable JS. Directo si ya viene en rango óptico
+     * (-40..10). Solo convierte crudos cuando la expresión lo dice
+     * (to_dbm(...)) o el crudo es inequívoco: centésimas/milésimas de
+     * dB con signo, o potencia DDM en 0.1 µW (10·log10(raw·0.0001 mW)).
+     * Si no reconoce, null: no se inventa el valor.
+     */
+    private fun dbmJs(crudo: String?): Double? {
+        if (crudo.isNullOrBlank()) return null
+        val conUnidad = Regex("(-?\\d+(?:[.,]\\d+)?)\\s*dBm", RegexOption.IGNORE_CASE)
+            .find(crudo)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
+        if (conUnidad != null && conUnidad in -40.0..10.0) return conUnidad
+        val n = numerosJs(crudo).firstOrNull() ?: return null
+        val esConversion = crudo.contains("to_dbm", true)
+        return when {
+            n in -40.0..10.0 -> n
+            esConversion && n in -40000.0..-4000.0 -> n / 1000.0
+            esConversion && n in -4000.0..-400.0 -> n / 100.0
+            esConversion && n in 11.0..1000.0 -> n / 100.0
+            esConversion && n in 1000.0..100000.0 ->
+                Math.round(10 * Math.log10(n * 0.0001) * 100) / 100.0
+            else -> null
+        }?.takeIf { it in -40.0..10.0 }
+    }
+
+    private fun temperaturaJs(crudo: String?): String? {
+        if (crudo.isNullOrBlank()) return null
+        val n = numerosJs(crudo).firstOrNull() ?: return null
+        val celsius = when {
+            n in -40.0..125.0 -> n
+            crudo.contains("to_T", true) && n in 1000.0..32000.0 -> n / 256.0
+            else -> return null
+        }
+        return String.format(java.util.Locale.US, "%.2f °C", celsius)
+    }
+
+    /** Entero escalado: voltaje a µV y corriente a µA según magnitud. */
+    private fun enteroEscaladoJs(crudo: String?, factorCrudo: Double): String? {
+        if (crudo.isNullOrBlank()) return null
+        val n = numerosJs(crudo).firstOrNull() ?: return null
+        // Voltaje ya convertido vive en millones de µV y corriente en
+        // decenas de miles de µA; por debajo, es crudo DDM y se escala.
+        val umbralConvertido = if (factorCrudo >= 100.0) 100000.0 else 10000.0
+        val valor = when {
+            n >= umbralConvertido -> n
+            n in 1.0..umbralConvertido -> n * factorCrudo
+            else -> return null
+        }
+        return valor.toLong().toString()
+    }
+
+    data class FibraJs(val rx: Double?, val tx: Double?, val temperatura: String?,
+                       val corrienteUa: String?, val voltajeUv: String?,
+                       val umbralInf: Double?, val umbralSup: Double?)
+
+    /** Fibra desde gpon_status/rxsignal/txsignal en objeto, arreglo
+     *  posicional (orden de la tabla verificada, sin serie), cadena con
+     *  separadores o variables sueltas. */
+    fun fibraJs(html: String): FibraJs {
+        val estado = asignacionJs(html, "gpon_status")
+        var rx = dbmJs(asignacionJs(html, "rxsignal"))
+        var tx = dbmJs(asignacionJs(html, "txsignal"))
+        var temp: String? = null
+        var corriente: String? = null
+        var voltaje: String? = null
+        if (estado != null) {
+            rx = rx ?: dbmJs(campoJs(estado, listOf("rxsignal", "rxSignal", "rxPower",
+                "rx_power", "rx", "receivePower", "receivedPower", "opticalRx")))
+            tx = tx ?: dbmJs(campoJs(estado, listOf("txsignal", "txSignal", "txPower",
+                "tx_power", "tx", "transmitPower", "transmittedPower", "opticalTx")))
+            temp = temperaturaJs(campoJs(estado, listOf("temperature", "temp", "temperatura")))
+            corriente = enteroEscaladoJs(campoJs(estado,
+                listOf("biasCurrent", "laserCurrent", "current", "corriente")), 2.0)
+            voltaje = enteroEscaladoJs(campoJs(estado,
+                listOf("voltage", "voltaje", "vcc")), 100.0)
+            if (rx == null && tx == null) {
+                // Arreglo/cadena posicional: [serie, corriente, voltaje,
+                // temperatura, RX, TX, umbralInf, umbralSup] según la
+                // tabla real verificada. Solo si el patrón encaja.
+                val tokens = if (estado.trimStart().startsWith("["))
+                    estado.trim().removeSurrounding("[", "]")
+                        .split(",").map { it.trim().trim('"', '\'') }
+                else cadenasJs(estado).flatMap { it.split(Regex("[;|]")) }
+                    .map { it.trim() }.filter { it.isNotEmpty() }
+                if (tokens.size >= 6) {
+                    val posRx = dbmJs(tokens.getOrNull(4))
+                    val posTx = dbmJs(tokens.getOrNull(5))
+                    if (posRx != null && posRx in -35.0..-5.0 && posTx != null) {
+                        rx = posRx; tx = posTx
+                        corriente = corriente ?: enteroEscaladoJs(tokens.getOrNull(1), 2.0)
+                        voltaje = voltaje ?: enteroEscaladoJs(tokens.getOrNull(2), 100.0)
+                        temp = temp ?: temperaturaJs(tokens.getOrNull(3))
+                    }
+                }
+            }
+        }
+        return FibraJs(rx, tx, temp, corriente, voltaje,
+            dbmJs(asignacionJs(html, "rxPowLow")), dbmJs(asignacionJs(html, "rxPowUp")))
+    }
+
+    data class WanJs(val estado: String?, val tipo: String?, val ip: String?,
+                     val gateway: String?, val dns: String?, val uptime: String?,
+                     val internetOk: Boolean?)
+
+    /** WAN desde wan_conns/uplink_status en objeto, arreglo o cadena. */
+    fun wanJs(html: String): WanJs {
+        val texto = listOfNotNull(asignacionJs(html, "wan_conns"),
+            asignacionJs(html, "uplink_status")).joinToString("\n")
+        if (texto.isBlank()) return WanJs(null, null, null, null, null, null, null)
+        val bajo = texto.lowercase()
+        val estado = campoJs(texto, listOf("status", "estado", "state", "wanStatus",
+            "connectionStatus", "serviceStatus"))
+            ?: when {
+                listOf("activo", "active", "\"on\"", "'on'", "connected", "conectado")
+                    .any { bajo.contains(it) } -> "Activo"
+                listOf("inactivo", "inactive", "\"off\"", "disconnected", "desconectado")
+                    .any { bajo.contains(it) } -> "Inactivo"
+                else -> null
+            }
+        val tipo = campoJs(texto, listOf("type", "tipo", "mode", "modo",
+            "connectionType", "wanType")) ?: when {
+            bajo.contains("pppoe") -> "PPPoE"
+            bajo.contains("dhcp") -> "DHCP"
+            else -> null
+        }
+        fun ipCampo(claves: List<String>) = campoJs(texto, claves)
+            ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value }
+        val ip = ipCampo(listOf("ip", "ipAddress", "wanIp", "address", "direccionIp"))
+            ?: ipPublica(texto)
+        val uptime = campoJs(texto, listOf("uptime", "upTime", "onlineTime",
+            "connectionTime", "tiempoActividad"))
+            ?.takeIf { v -> v.any { it.isDigit() } }
+        val ok = when (estado?.lowercase()) {
+            "activo", "active", "on", "connected", "conectado", "up", "1", "true" -> true
+            "inactivo", "inactive", "off", "disconnected", "desconectado", "down", "0", "false" -> false
+            else -> null
+        }
+        return WanJs(estado, tipo, ip,
+            ipCampo(listOf("gateway", "defaultGateway", "puertaEnlace")),
+            ipCampo(listOf("dns", "dns1", "primaryDns", "dnsPrimario")),
+            uptime, ok)
+    }
+
+    /** Tipo de una variable JS para diagnóstico, sin su valor. */
+    private fun tipoJs(valor: String): String {
+        val v = valor.trim()
+        return when {
+            v.startsWith("function") -> "funcion"
+            v.startsWith("[") -> "arreglo[" +
+                v.removeSurrounding("[", "]").split(",").count { it.isNotBlank() } + "]"
+            v.startsWith("{") -> "objeto{" + Regex("[\"']?([A-Za-z_]\\w{1,40})[\"']?\\s*:")
+                .findAll(v).map { it.groupValues[1] }.distinct().take(20)
+                .joinToString(",") + "}"
+            v.startsWith("\"") || v.startsWith("'") -> "cadena"
+            v.matches(Regex("-?\\d+(?:[.,]\\d+)?")) -> "numero"
+            v.contains("(") -> "expresion"
+            else -> "otro"
+        }
+    }
+
     /**
      * Tablero Fase 2: cada página aporta lo suyo.
      * device_status=equipo, overview=visión general, gpon=fibra,
@@ -178,37 +388,45 @@ object Parser {
         }
         val totalPanel = Regex("(?i)(?:dispositivos|devices)[^0-9]{0,30}(\\d{1,3})")
             .find(general)?.groupValues?.get(1)?.toIntOrNull()
+        // 0.3.3: el HTML crudo no trae etiquetas; los valores viven en
+        // variables JS y translate.js pinta el español en el navegador.
+        val fibra = fibraJs(paginas["/wan_status.cgi?gpon"] ?: "")
+        val wanVars = wanJs(paginas["/show_wan_status.cgi?ipv4"] ?: "")
         return base.copy(
-            internetOk = internetReal,
+            rxDbm = base.rxDbm ?: fibra.rx,
+            txDbm = base.txDbm ?: fibra.tx,
+            internetOk = internetReal ?: wanVars.internetOk,
             firmware = valorTras(equipo, listOf("Versión de software", "Version de software",
                 "Software Version", "Firmware", "Versión del firmware", "Version del firmware")),
-            wanEstado = estadoWanReal ?: valorTras(wan, listOf("Estado de la conexión", "Estado de la conexion",
+            wanEstado = estadoWanReal ?: wanVars.estado ?: valorTras(wan, listOf("Estado de la conexión", "Estado de la conexion",
                 "Connection Status", "Estado WAN")) ?: if (internetReal == true) "Activo" else null,
-            wanTipo = valorTras(wan, listOf("Modo de Conexión", "Modo de Conexion")) ?: when {
+            wanTipo = valorTras(wan, listOf("Modo de Conexión", "Modo de Conexion")) ?: wanVars.tipo ?: when {
                 wan.contains("PPPoE", true) -> "PPPoE"
                 wan.contains("DHCP", true) -> "DHCP"
                 else -> null
             },
             wanIp = valorTras(wan, listOf("Dirección IP", "Direccion IP", "IP Address", "IP pública", "IP publica"))
-                ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value } ?: ipPublica(wan),
+                ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value } ?: wanVars.ip ?: ipPublica(wan),
             wanGateway = valorTras(wan, listOf("Gateway", "Puerta de enlace", "Default Gateway"))
-                ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value },
+                ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value } ?: wanVars.gateway,
             wanDns = valorTras(wan, listOf("DNS Primario", "DNS", "Servidor DNS", "DNS Server"))
-                ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value },
+                ?.let { Regex("\\d{1,3}(?:\\.\\d{1,3}){3}").find(it)?.value } ?: wanVars.dns,
             wifiOk = siNo(general, listOf("WiFi", "WLAN", "Inalámbrico", "Inalambrico")),
             voipOk = siNo(general, listOf("VoIP", "Voz", "Teléfono", "Telefono")),
             totalDispositivosPanel = totalPanel,
             ssid24 = valorTras(lan, listOf("SSID 2.4 GHz", "SSID 2.4GHz", "Red 2.4 GHz")),
             ssid5 = valorTras(lan, listOf("SSID 5 GHz", "SSID 5GHz", "Red 5 GHz")),
-            uptime = valorTras(wan, listOf("Tiempo de actividad")) ?: base.uptime,
+            uptime = valorTras(wan, listOf("Tiempo de actividad")) ?: wanVars.uptime ?: base.uptime,
             temperaturaOptica = valorTras(gpon, listOf("Temperatura del Módulo Óptico", "Temperatura", "Temperature"))
-                ?.let { Regex("-?\\d+[.,]\\d+|-?\\d+").find(it)?.value?.plus(" °C") },
-            umbralInferiorDbm = numeroCerca(gpon, listOf("Valor Inferior del Umbral de Señal Óptica")),
-            umbralSuperiorDbm = numeroCerca(gpon, listOf("Valor Superior del Umbral de Señal Óptica")),
+                ?.let { Regex("-?\\d+[.,]\\d+|-?\\d+").find(it)?.value?.plus(" °C") } ?: fibra.temperatura,
+            umbralInferiorDbm = numeroCerca(gpon, listOf("Valor Inferior del Umbral de Señal Óptica"))
+                ?: fibra.umbralInf,
+            umbralSuperiorDbm = numeroCerca(gpon, listOf("Valor Superior del Umbral de Señal Óptica"))
+                ?: fibra.umbralSup,
             corrienteLaserUa = valorTras(gpon, listOf("Corriente del Láser del Módulo Óptico"))
-                ?.let { Regex("\\d+").find(it)?.value },
+                ?.let { Regex("\\d+").find(it)?.value } ?: fibra.corrienteUa,
             voltajeOpticoUv = valorTras(gpon, listOf("Voltaje del Módulo Óptico"))
-                ?.let { Regex("\\d+").find(it)?.value }
+                ?.let { Regex("\\d+").find(it)?.value } ?: fibra.voltajeUv
         )
     }
 
@@ -234,6 +452,12 @@ object Parser {
             salida.add("Estructura $ruta (${html.length} bytes): etiquetas=" +
                 etiquetas.joinToString(" | "))
             if (vars.isNotEmpty()) salida.add("Estructura $ruta vars JS: " + vars.joinToString(", "))
+            // 0.3.3: nombre:tipo de las variables que importan, sin valores
+            val clave = listOf("gpon_status", "rxsignal", "txsignal", "rxPowLow",
+                "rxPowUp", "wan_conns", "uplink_status", "bras_info")
+                .mapNotNull { n -> asignacionJs(html, n)?.let { "$n:${tipoJs(it)}" } }
+            if (clave.isNotEmpty())
+                salida.add("Estructura $ruta vars clave: " + clave.joinToString(", "))
         }
         return salida
     }

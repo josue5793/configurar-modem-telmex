@@ -347,5 +347,82 @@ fun main() {
     afirmar(cacheFibra?.salud?.umbralInferiorDbm == -28.0 &&
         cacheFibra.salud.corrienteLaserUa == "12345", "caché conserva fibra 0.3.1")
 
+    // --- 0.3.3: valores en variables JS, sin etiquetas en el HTML ---
+    val gponObjeto = """<script>
+        var gpon_status = {temperature: 43.40, biasCurrent: 5217, voltage: 32500,
+            rxPower: -16.56, txPower: 2.34};
+        var rxPowLow = -30.00; var rxPowUp = 0.00;
+        var to_dbm = function(v) { return v; };
+        </script><table><tr><td></td><td></td></tr></table>"""
+    val fObj = Parser.fibraJs(gponObjeto)
+    afirmar(fObj.rx == -16.56 && fObj.tx == 2.34, "fibra objeto JS")
+    afirmar(fObj.temperatura == "43.40 °C", "temperatura objeto JS")
+    afirmar(fObj.corrienteUa == "10434" && fObj.voltajeUv == "3250000",
+        "corriente/voltaje crudos escalados")
+    afirmar(fObj.umbralInf == -30.0 && fObj.umbralSup == 0.0, "umbrales rxPowLow/Up")
+
+    val gponArreglo = """<script>
+        var gpon_status = ['SERIE-EJEMPLO','10434','3250000','43.40','-16.56','2.34','-30.00','0.00'];
+        </script>"""
+    val fArr = Parser.fibraJs(gponArreglo)
+    afirmar(fArr.rx == -16.56 && fArr.tx == 2.34, "fibra arreglo posicional")
+    afirmar(fArr.temperatura == "43.40 °C" && fArr.corrienteUa == "10434",
+        "detalle arreglo posicional")
+
+    val gponCadena = """<script>
+        var gpon_status = "SERIE-EJEMPLO;10434;3250000;43.40;-16.56;2.34";
+        </script>"""
+    afirmar(Parser.fibraJs(gponCadena).rx == -16.56, "fibra cadena con separadores")
+
+    val gponSueltas = """<script>
+        var rxsignal = "-16.56 dBm"; var txsignal = 2.34;
+        </script>"""
+    val fSue = Parser.fibraJs(gponSueltas)
+    afirmar(fSue.rx == -16.56 && fSue.tx == 2.34, "rxsignal/txsignal sueltas")
+
+    val gponConversion = """<script>
+        var rxsignal = to_dbm(-1656); var txsignal = to_dbm(234);
+        </script>"""
+    val fConv = Parser.fibraJs(gponConversion)
+    afirmar(fConv.rx == -16.56, "to_dbm centésimas")
+    afirmar(fConv.tx == 2.34, "to_dbm TX directo")
+
+    afirmar(Parser.fibraJs("<script>var gpon_status = '???';</script>").rx == null,
+        "formato desconocido no inventa RX")
+    afirmar(Parser.asignacionJs(gponObjeto, "gpon_status")?.contains("rxPower") == true,
+        "asignación JS objeto completa")
+
+    val wanObjeto = """<script>
+        var wan_conns = [{type:'PPPoE', status:'Activo', ip:'187.1.2.3',
+            gateway:'187.1.2.1', dns:'8.8.8.8', uptime:'3 días, 4 h'}];
+        var uplink_status = 'On';
+        </script><table><tr><td>BRAS Status</td><td></td></tr></table>"""
+    val wObj = Parser.wanJs(wanObjeto)
+    afirmar(wObj.estado == "Activo" && wObj.tipo == "PPPoE", "WAN objeto JS")
+    afirmar(wObj.ip == "187.1.2.3" && wObj.gateway == "187.1.2.1" && wObj.dns == "8.8.8.8",
+        "WAN IP/gateway/DNS JS")
+    afirmar(wObj.internetOk == true && wObj.uptime == "3 días, 4 h", "WAN ok/uptime JS")
+
+    val wanCadena = """<script>var wan_conns = "PPPoE|Activo|187.1.2.3";
+        var uplink_status = {status: 1};</script>"""
+    val wCad = Parser.wanJs(wanCadena)
+    afirmar(wCad.tipo == "PPPoE" && wCad.ip == "187.1.2.3", "WAN cadena JS")
+
+    // Tablero completo solo con variables JS (caso real 0.3.2)
+    val tableroJs = Parser.tablero(mapOf(
+        "/wan_status.cgi?gpon" to gponObjeto,
+        "/show_wan_status.cgi?ipv4" to wanObjeto))
+    afirmar(tableroJs.rxDbm == -16.56 && tableroJs.txDbm == 2.34, "tablero fibra JS")
+    afirmar(tableroJs.internetOk == true && tableroJs.wanEstado == "Activo",
+        "tablero WAN JS")
+    afirmar(tableroJs.semaforo().contains("sana"), "semáforo con umbrales JS")
+
+    val estructuraJs = Parser.estructura(mapOf(
+        "/wan_status.cgi?gpon" to gponObjeto)).joinToString("\n")
+    afirmar(estructuraJs.contains("gpon_status:objeto{") &&
+        estructuraJs.contains("rxPowLow:numero"), "diagnóstico tipos JS sin valores")
+    afirmar(!estructuraJs.contains("-16.56") && !estructuraJs.contains("5217"),
+        "diagnóstico JS no filtra valores")
+
     println("TODAS LAS PRUEBAS PASARON")
 }
