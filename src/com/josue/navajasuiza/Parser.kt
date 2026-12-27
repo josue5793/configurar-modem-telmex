@@ -307,10 +307,15 @@ object Parser {
             bajo.contains("terminal óptica") || bajo.contains("terminal optica")
     }
 
-    /** 299 + X-SID es sesión abierta, aunque la sonda sea ambigua. */
+    /**
+     * 299 + X-SID es sesión abierta, punto (0.3.2). La sonda es solo
+     * lectura posterior: si tarda o falla por red lenta del panel
+     * (diagnóstico Josué: GET / 8.3 s, sonda HTTP -1) nunca convierte
+     * un login correcto en «rechazó el acceso». Los parámetros de sonda
+     * se conservan por compatibilidad de firma, no deciden.
+     */
     fun sesionAbierta(codigoLogin: Int, xSid: String?, codigoSonda: Int, sondaHtml: String): Boolean =
-        codigoLogin == 299 && !xSid.isNullOrBlank() &&
-            (codigoSonda in 200..299 || sondaHtml.isNotBlank())
+        codigoLogin == 299 && !xSid.isNullOrBlank()
 
     /** Reautenticar solo si no llegó ninguna página útil autenticada. */
     fun debeReautenticar(paginas: Collection<String>): Boolean =

@@ -12,8 +12,8 @@ KOTLINC="${KOTLINC:-$HOME/workspace/.tools/kotlinc/bin/kotlinc}"
 STDLIB="$HOME/workspace/.tools/kotlinc/lib/kotlin-stdlib.jar"
 BT="$SDK/build-tools/34.0.0"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
-VERSION_CODE="${VERSION_CODE:-8}"
-VERSION_NAME="${VERSION_NAME:-0.3.1}"
+VERSION_CODE="${VERSION_CODE:-9}"
+VERSION_NAME="${VERSION_NAME:-0.3.2}"
 
 rm -rf build
 mkdir -p build/compiled build/classes build/dex

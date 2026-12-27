@@ -213,6 +213,11 @@ fun main() {
         "<html><input type=\"password\" name=\"nueva_clave\">clave de acceso</html>"),
         "299 + X-SID manda aunque la sonda mencione clave")
     afirmar(!Parser.sesionAbierta(299, null, 200, "ok"), "299 sin X-SID no basta")
+    // Fixture 0.3.2: diagnóstico real Josué, sonda timeout HTTP -1
+    afirmar(Parser.sesionAbierta(299, "sid-ejemplo", -1, ""),
+        "299 + X-SID + sonda timeout = sesión abierta, nunca rechazo")
+    afirmar(Parser.sesionAbierta(299, "sid-ejemplo", 404, ""),
+        "299 + X-SID manda aunque la sonda falle")
     afirmar(!Parser.sesionAbierta(200, "sid", 200, "ok"), "200 sin 299 no es login cifrado")
     afirmar(!Parser.pareceLogin(
         "<html><a href=\"password.cgi\">Clave de acceso</a>" +

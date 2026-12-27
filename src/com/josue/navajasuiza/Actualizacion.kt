@@ -3,7 +3,7 @@ package com.josue.navajasuiza
 /** Lógica pura del actualizador (sin Android): versiones y parseo del Release de GitHub. */
 object Actualizacion {
 
-    const val VERSION_ACTUAL = "0.3.1"
+    const val VERSION_ACTUAL = "0.3.2"
     const val URL_ULTIMO_RELEASE =
         "https://api.github.com/repos/josue5793/configurar-modem-telmex/releases/latest"
 

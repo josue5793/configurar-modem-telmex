@@ -28,6 +28,8 @@ class NokiaG1425GAdapter : ModemAdapter {
     private val diagnostico = mutableListOf<String>()
     var progreso: (String) -> Unit = {}
     @Volatile var cancelado: Boolean = false
+    /** true si el último login cifrado dio 299 (aunque falte X-SID). */
+    private var ultimoLogin299: Boolean = false
     private var decKeyB64: String? = null
     private var decIvB64: String? = null
 
@@ -35,8 +37,8 @@ class NokiaG1425GAdapter : ModemAdapter {
                       registrar: Boolean = true): Pair<Int, String> {
         val t0 = System.currentTimeMillis()
         val con = URL(url).openConnection() as HttpURLConnection
-        con.connectTimeout = 5000
-        con.readTimeout = 10000
+        con.connectTimeout = 10000
+        con.readTimeout = 30000
         con.instanceFollowRedirects = true
         con.setRequestProperty("User-Agent", "ConfigurarModemTelmex/${Actualizacion.VERSION_ACTUAL} (solo lectura)")
         con.setRequestProperty("Referer", url.substringBeforeLast("/") + "/")
@@ -68,8 +70,8 @@ class NokiaG1425GAdapter : ModemAdapter {
     /** POST con cuerpo crudo ya codificado; devuelve código, texto y headers. */
     private fun pedirCrudo(url: String, cuerpo: String): Triple<Int, String, Map<String, List<String>>> {
         val con = URL(url).openConnection() as HttpURLConnection
-        con.connectTimeout = 5000
-        con.readTimeout = 10000
+        con.connectTimeout = 10000
+        con.readTimeout = 30000
         con.instanceFollowRedirects = false
         con.requestMethod = "POST"
         con.doOutput = true
@@ -178,17 +180,20 @@ class NokiaG1425GAdapter : ModemAdapter {
                 diagnostico.add("Respuesta login cifrado: HTTP $codigo" +
                     if (sid != null) ", X-SID presente" else ", sin X-SID")
                 if (codigo == 299) {
+                    ultimoLogin299 = true
                     decKeyB64 = peticion.decKeyB64
                     decIvB64 = peticion.decIvB64
-                    val (c2, sonda) = runCatching { pedir("$base/overview.cgi") }
-                        .getOrElse { -1 to "" }
-                    // 299 + X-SID es sesión abierta: no mostrar rechazo
-                    // aunque la sonda sea ambigua (hallazgo captura 0.1.3).
-                    if (Parser.sesionAbierta(codigo, sid, c2, sonda)) {
-                        diagnostico.add("Sesión abierta confirmada (299 + X-SID, sonda HTTP $c2).")
+                    // 0.3.2: 299 + X-SID = sesión abierta, sin sonda
+                    // bloqueante. En 0.3.1 la sonda overview.cgi falló
+                    // por timeout (panel lento) y se mostró «rechazó el
+                    // acceso» pese al login correcto. La lectura CGI
+                    // posterior es la verificación, con reintento sin
+                    // re-login si tarda.
+                    if (Parser.sesionAbierta(codigo, sid, -1, "")) {
+                        diagnostico.add("Sesión abierta confirmada (299 + X-SID).")
                         return true
                     }
-                    diagnostico.add("Login 299 sin X-SID o sonda sin respuesta (HTTP $c2).")
+                    diagnostico.add("Login 299 sin X-SID: sesión no confirmada, no es rechazo de credenciales.")
                 }
             }
         }
@@ -290,10 +295,15 @@ class NokiaG1425GAdapter : ModemAdapter {
                 progreso("2/4 Iniciando sesión cifrada…")
                 autenticado = autenticar(base, usuario, contrasena, inicio)
                 if (!autenticado) {
+                    // «Rechazó» solo si el login no dio 299 (0.3.2).
                     return Resultado.Error(
-                        "El módem rechazó el acceso. Revisa usuario y contraseña del panel " +
-                            "(no es la clave WiFi). Si son correctos, usa «Copiar diagnóstico» " +
-                            "y mándaselo a Lalo.",
+                        if (ultimoLogin299)
+                            "El módem aceptó el inicio de sesión pero no confirmó la sesión " +
+                                "(panel lento). Toca «Reintentar»; no es tu contraseña."
+                        else
+                            "El módem rechazó el acceso. Revisa usuario y contraseña del panel " +
+                                "(no es la clave WiFi). Si son correctos, usa «Copiar diagnóstico» " +
+                                "y mándaselo a Lalo.",
                         diagnostico.toList())
                 }
             }
@@ -328,7 +338,7 @@ class NokiaG1425GAdapter : ModemAdapter {
                     }
                 }
                 // Techo total: nunca colgada; lo que no llegó va «sin dato».
-                val limite = System.currentTimeMillis() + 25000
+                val limite = System.currentTimeMillis() + 70000
                 for (t in tareas) {
                     val resta = limite - System.currentTimeMillis()
                     runCatching { t.get(maxOf(resta, 1), java.util.concurrent.TimeUnit.MILLISECONDS) }
@@ -339,8 +349,14 @@ class NokiaG1425GAdapter : ModemAdapter {
             progreso("3/4 Leyendo fibra, Internet y dispositivos…")
 
             var paginas = descargar(rutasSalud + rutaDispositivos)
+            if (paginas.isEmpty() && !cancelado) {
+                // Panel lento: reintento de lectura SIN re-login (0.3.2).
+                progreso("3/4 El panel tardó; reintentando la lectura…")
+                diagnostico.add("Lectura sin páginas: reintento sin re-login.")
+                paginas = descargar(rutasSalud + rutaDispositivos)
+            }
             // Sesión expirada a mitad de camino: reautenticar una vez
-            if (Parser.debeReautenticar(paginas.values)) {
+            if (paginas.isNotEmpty() && Parser.debeReautenticar(paginas.values)) {
                 diagnostico.add("Sesión expirada o sin datos: reautenticando…")
                 val (_, login2) = pedir("$base/")
                 if (autenticar(base, usuario, contrasena, login2)) {
@@ -364,7 +380,7 @@ class NokiaG1425GAdapter : ModemAdapter {
             diagnostico.addAll(Parser.estructura(utiles))
             if (utiles.isEmpty()) {
                 return Resultado.Error(
-                    "La sesión abrió pero el módem no entregó páginas de estado. " +
+                    "La sesión abrió pero el módem tardó y no entregó páginas de estado. Toca «Reintentar». " +
                         "Usa «Copiar diagnóstico» y mándaselo a Lalo.",
                     diagnostico.toList())
             }
