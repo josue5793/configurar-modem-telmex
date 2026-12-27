@@ -14,6 +14,14 @@ object Parser {
         .replace(Regex("[ \\t]+"), " ")
         .lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
 
+    /** Literales de scripts: el Nokia mete datos en arreglos JS, no en tablas. */
+    fun literalesScript(html: String): String =
+        Regex("(?is)<script[^>]*>(.*?)</script>").findAll(html).flatMap { m ->
+            Regex("[\"']([^\"'\\n]{1,120})[\"']").findAll(m.groupValues[1]).map { it.groupValues[1] }
+        }.joinToString("\n")
+
+    fun textoCompleto(html: String): String = textoPlano(html) + "\n" + literalesScript(html)
+
     private fun numeroCerca(texto: String, etiquetas: List<String>): Double? {
         for (et in etiquetas) {
             var desde = 0
@@ -47,20 +55,28 @@ object Parser {
     }
 
     fun salud(htmls: List<String>): Salud {
-        val texto = htmls.joinToString("\n") { textoPlano(it) }
+        val texto = htmls.joinToString("\n") { textoCompleto(it) }
         val bajo = texto.lowercase()
         val internet = when {
             listOf("desconectado", "disconnected", "sin conexión", "sin conexion").any { bajo.contains(it) } -> false
             listOf("conectado", "connected", "ningún error", "ningun error").any { bajo.contains(it) } -> true
             else -> null
         }
+        // Respaldo dBm: si hay valores con unidad, RX es el negativo
+        // típico (-8..-30) y TX el positivo bajo, vengan donde vengan.
+        val dbms = Regex("(-?\\d+[.,]\\d+)\\s*dBm", RegexOption.IGNORE_CASE)
+            .findAll(texto).mapNotNull { it.groupValues[1].replace(',', '.').toDoubleOrNull() }.toList()
         return Salud(
             internetOk = internet,
-            rxDbm = numeroCerca(texto, listOf("Potencia óptica recibida", "Potencia optica recibida", "Potencia recibida", "Received Optical Power", "Rx Power", "RX", "Recepción", "Recepcion", "Nivel óptico recibido", "Nivel optico recibido")),
-            txDbm = numeroCerca(texto, listOf("Potencia óptica transmitida", "Potencia optica transmitida", "Potencia enviada", "Transmitted Optical Power", "Tx Power", "TX", "Transmisión", "Transmision")),
+            rxDbm = numeroCerca(texto, listOf("Potencia óptica recibida", "Potencia optica recibida", "Potencia recibida", "Received Optical Power", "Rx Power", "RX", "Recepción", "Recepcion", "Nivel óptico recibido", "Nivel optico recibido"))
+                ?: dbms.firstOrNull { it in -35.0..-5.0 },
+            txDbm = numeroCerca(texto, listOf("Potencia óptica transmitida", "Potencia optica transmitida", "Potencia enviada", "Transmitted Optical Power", "Tx Power", "TX", "Transmisión", "Transmision"))
+                ?: dbms.firstOrNull { it in -5.0..10.0 },
             uptime = valorTras(texto, listOf("Tiempo de actividad", "Tiempo de funcionamiento", "System Up Time", "System Uptime", "Uptime", "Tiempo encendido")),
-            sesionPppoe = valorTras(texto, listOf("Duración de la sesión", "Duracion de la sesion", "Tiempo de conexión PPPoE", "Tiempo de conexion PPPoE", "Sesión PPPoE", "Sesion PPPoE", "PPPoE")),
-            errores = valorTras(texto, listOf("Errores", "Errors", "CRC")),
+            sesionPppoe = valorTras(texto, listOf("Duración de la sesión", "Duracion de la sesion", "Tiempo de conexión PPPoE", "Tiempo de conexion PPPoE", "Sesión PPPoE", "Sesion PPPoE"))
+                ?.takeIf { v -> v.any { it.isDigit() } },
+            errores = valorTras(texto, listOf("Errores", "Errors", "CRC"))
+                ?.takeIf { v -> v.any { it.isDigit() } },
             modelo = Regex("G-1425G-[A-Z]").find(texto)?.value
         )
     }
@@ -75,7 +91,7 @@ object Parser {
         for (html in htmls) {
             var bandaSeccion: String? = null
             var ssidSeccion: String? = null
-            for (linea in textoPlano(html).lines()) {
+            for (linea in (textoPlano(html) + "\n" + literalesScript(html) + "\n" + html.replace(Regex("[,;]"), "\n")).lines()) {
                 val lb = linea.lowercase()
                 // Encabezados de tabla por banda en lan_status.cgi?wlan
                 if (lb.contains("5 ghz") || lb.contains("5ghz")) bandaSeccion = "5 GHz"
@@ -141,7 +157,7 @@ object Parser {
      * show_wan ipv4=WAN, lan_status?lan=SSID/estado LAN.
      */
     fun tablero(paginas: Map<String, String>): Salud {
-        fun txt(ruta: String) = paginas[ruta]?.let { textoPlano(it) } ?: ""
+        fun txt(ruta: String) = paginas[ruta]?.let { textoCompleto(it) } ?: ""
         val equipo = txt("/device_status.cgi")
         val general = txt("/overview.cgi")
         val gpon = txt("/wan_status.cgi?gpon")
@@ -176,6 +192,32 @@ object Parser {
         )
     }
 
+    /**
+     * Estructura sanitizada por CGI para afinar el parser sin datos
+     * sensibles: etiquetas de primera celda, títulos y nombres de
+     * variables JS. Sin IP, MAC, SSID ni valores.
+     */
+    fun estructura(paginas: Map<String, String>): List<String> {
+        val salida = mutableListOf<String>()
+        for ((ruta, html) in paginas) {
+            val etiquetas = linkedSetOf<String>()
+            Regex("(?is)<t[dh][^>]*>(.*?)</t[dh]>").findAll(html).forEach { m ->
+                val t = textoPlano(m.groupValues[1]).trim()
+                if (t.length in 2..60 && !t.any { it.isDigit() } &&
+                    !t.contains("@") && etiquetas.size < 70) etiquetas.add(t)
+            }
+            Regex("(?is)<title[^>]*>(.*?)</title>").find(html)?.let {
+                etiquetas.add("TITLE: " + textoPlano(it.groupValues[1]).take(60))
+            }
+            val vars = Regex("(?i)\\bvar\\s+([A-Za-z_]\\w{2,40})").findAll(html)
+                .map { it.groupValues[1] }.distinct().take(40).toList()
+            salida.add("Estructura $ruta (${html.length} bytes): etiquetas=" +
+                etiquetas.joinToString(" | "))
+            if (vars.isNotEmpty()) salida.add("Estructura $ruta vars JS: " + vars.joinToString(", "))
+        }
+        return salida
+    }
+
     /** Extrae el formulario de login: acción y nombres de campos usuario/contraseña y ocultos. */
     data class Formulario(val accion: String, val campoUsuario: String, val campoContrasena: String, val ocultos: Map<String, String>)
 
@@ -201,6 +243,33 @@ object Parser {
             }
             if (contrasena != null) return Formulario(accion, usuario ?: "name", contrasena, ocultos)
         }
+        return null
+    }
+
+    /** Formulario de acción (p. ej. reinicio): destino, método y campos a enviar tal cual. */
+    data class FormularioAccion(val accion: String, val metodo: String, val campos: Map<String, String>)
+
+    fun formularioReinicio(html: String): FormularioAccion? {
+        for (f in Regex("(?is)<form[^>]*>(.*?)</form>").findAll(html)) {
+            val bloque = f.value; val bajo = bloque.lowercase()
+            if (!bajo.contains("reboot") && !bajo.contains("reinici")) continue
+            val accion = Regex("(?i)action\\s*=\\s*[\"' ]([^\"' >]+)").find(bloque)?.groupValues?.get(1)
+                ?: Regex("(?i)action\\s*=\\s*[\"']([^\"']*)[\"']").find(bloque)?.groupValues?.get(1) ?: ""
+            val metodo = Regex("(?i)method\\s*=\\s*[\"']?(\\w+)").find(bloque)?.groupValues?.get(1)?.uppercase() ?: "POST"
+            val campos = linkedMapOf<String, String>()
+            for (input in Regex("(?is)<input[^>]*>").findAll(bloque)) {
+                val tag = input.value
+                val nombre = Regex("(?i)name\\s*=\\s*[\"']([^\"']+)[\"']").find(tag)?.groupValues?.get(1) ?: continue
+                val tipo = Regex("(?i)type\\s*=\\s*[\"']([^\"']+)[\"']").find(tag)?.groupValues?.get(1)?.lowercase() ?: "text"
+                val valor = Regex("(?i)value\\s*=\\s*[\"']([^\"']*)[\"']").find(tag)?.groupValues?.get(1) ?: ""
+                if (tipo in listOf("hidden", "submit", "button", "checkbox", "radio", "text")) campos[nombre] = valor
+            }
+            return FormularioAccion(accion.ifBlank { "/reboot.cgi" }, metodo, campos)
+        }
+        // Sin form: botón/script que apunta a reboot.cgi (captura, no adivinanza de campos)
+        val destino = Regex("(?i)[\"'](/?[\\w./-]*reboot[\\w./-]*\\.cgi[^\"']*)[\"']").find(html)?.groupValues?.get(1)
+        if (destino != null && html.lowercase().let { it.contains("reinici") || it.contains("reboot") })
+            return FormularioAccion(destino, "POST", emptyMap())
         return null
     }
 

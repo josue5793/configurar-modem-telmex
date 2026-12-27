@@ -69,3 +69,8 @@ fun inferirTipo(nombre: String): String {
         else -> "Dispositivo"
     }
 }
+
+sealed class ResultadoReinicio {
+    data class Ok(val mensaje: String, val diagnostico: List<String>) : ResultadoReinicio()
+    data class Error(val mensaje: String, val diagnostico: List<String>) : ResultadoReinicio()
+}

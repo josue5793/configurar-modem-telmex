@@ -1,6 +1,11 @@
 package com.josue.navajasuiza
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
+import android.os.CancellationSignal
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -48,7 +53,12 @@ class MainActivity : Activity() {
         }
         scroll.addView(raiz)
         setContentView(scroll)
-        if (store.tienePin()) pantallaPin() else if (store.leer("usuario").isNullOrBlank()) pantallaBienvenida() else pantallaPrincipal()
+        when {
+            store.huellaActivada() && !store.leer("usuario").isNullOrBlank() -> pantallaBloqueo()
+            store.tienePin() -> pantallaPin()
+            store.leer("usuario").isNullOrBlank() -> pantallaBienvenida()
+            else -> pantallaPrincipal()
+        }
     }
 
     private fun titulo(t: String, tam: Float = 26f): TextView = TextView(this).apply {
@@ -100,6 +110,52 @@ class MainActivity : Activity() {
         raiz.addView(texto("Solo funciona dentro de tu red local.", suave, 13f))
     }
 
+
+    private fun huellaDisponible(): Boolean =
+        Build.VERSION.SDK_INT >= 29 && runCatching {
+            getSystemService(BiometricManager::class.java)
+                ?.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) ==
+                BiometricManager.BIOMETRIC_SUCCESS
+        }.getOrDefault(false)
+
+    private fun pedirHuella(alEntrar: () -> Unit, alFallar: (String) -> Unit) {
+        if (!huellaDisponible()) { alFallar("Este teléfono no tiene huella disponible o no está registrada."); return }
+        val prompt = BiometricPrompt.Builder(this)
+            .setTitle("Configurar Módem Telmex")
+            .setSubtitle("Desbloquea con tu huella")
+            .setNegativeButton("Usar PIN o clave", mainExecutor) { _, _ -> alFallar("cancelada") }
+            .build()
+        prompt.authenticate(CancellationSignal(), mainExecutor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) = alEntrar()
+                override fun onAuthenticationError(code: Int, msg: CharSequence?) {
+                    if (code != 13 && code != 10) // botón negativo / cancelado por el usuario
+                        alFallar(msg?.toString() ?: "Huella no reconocida")
+                    else alFallar("cancelada")
+                }
+                override fun onAuthenticationFailed() { /* el sistema permite reintentar */ }
+            })
+    }
+
+    private fun pantallaBloqueo() {
+        raiz.removeAllViews()
+        val logo = ImageView(this).apply {
+            setImageResource(resources.getIdentifier("logo", "drawable", packageName))
+            layoutParams = LinearLayout.LayoutParams(320, 320).apply {
+                gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, 12, 0, 12) }
+        }
+        raiz.addView(logo)
+        raiz.addView(titulo("Configurar Módem Telmex"))
+        raiz.addView(texto("Desbloquea con tu huella para entrar.", suave))
+        val error = texto("", Color.parseColor("#F87171")); raiz.addView(error)
+        raiz.addView(boton("Entrar con huella") {
+            pedirHuella({ pantallaPrincipal() }, { if (it != "cancelada") error.text = it })
+        })
+        if (store.tienePin()) raiz.addView(boton("Usar PIN") { pantallaPin() })
+        raiz.addView(boton("Usar clave del módem") { pantallaPrincipal() })
+        pedirHuella({ pantallaPrincipal() }, { if (it != "cancelada") error.text = it })
+    }
+
     private fun pantallaPin() {
         raiz.removeAllViews()
         raiz.addView(titulo("Configurar Módem Telmex"))
@@ -117,7 +173,7 @@ class MainActivity : Activity() {
     private fun pantallaPrincipal() {
         raiz.removeAllViews()
         raiz.addView(titulo("Configurar Módem Telmex"))
-        raiz.addView(texto("Perfil Casa · Nokia G-1425G-A · Fase 2 lectura · v${Actualizacion.VERSION_ACTUAL}", suave, 14f))
+        raiz.addView(texto("Perfil Casa · Nokia G-1425G-A · v${Actualizacion.VERSION_ACTUAL}", suave, 14f))
 
         val act = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         contenedorActualizacion = act
@@ -134,24 +190,59 @@ class MainActivity : Activity() {
         val estado = texto("", suave)
         raiz.addView(estado)
         val resultados = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        raiz.addView(boton("Conectar y revisar") {
+        var generacion = 0
+        var adaptadorActual: NokiaG1425GAdapter? = null
+        lateinit var conectar: () -> Unit
+        val botonConectar = boton("Conectar y revisar") { conectar() }
+        raiz.addView(botonConectar)
+        lateinit var botonCancelar: Button
+        fun visibilityCancelar(v: Boolean) { botonCancelar.visibility = if (v) View.VISIBLE else View.GONE }
+        botonCancelar = boton("Cancelar") {
+            generacion++
+            adaptadorActual?.cancelado = true
+            estado.text = "Cancelado. Tu última lectura guardada sigue abajo si existe."
+            botonConectar.isEnabled = true
+            visibilityCancelar(false)
+        }
+        botonCancelar.visibility = View.GONE
+        raiz.addView(botonCancelar)
+        conectar = {
             store.guardar("host", host.text.toString().trim())
             store.guardar("usuario", usuario.text.toString().trim())
             store.guardar("contrasena", contrasena.text.toString())
-            estado.text = "Conectando con el módem… puede tardar unos segundos."
-            resultados.removeAllViews()
+            val miGen = ++generacion
+            botonConectar.isEnabled = false
+            visibilityCancelar(true)
+            estado.text = "Conectando con el módem…"
+            // Caché inmediata mientras actualiza (no borrarla al conectar).
+            if (resultados.childCount == 0)
+                CacheLectura.decodificar(store.leer("cache_lectura"))?.let {
+                    mostrar(resultados, it, demo = false)
+                }
+            val adaptador = NokiaG1425GAdapter()
+            adaptadorActual = adaptador
+            val t0 = System.currentTimeMillis()
+            adaptador.progreso = { paso ->
+                runOnUiThread {
+                    if (miGen == generacion) estado.text =
+                        "$paso  (${(System.currentTimeMillis() - t0) / 1000} s)"
+                }
+            }
             thread {
-                val r = NokiaG1425GAdapter().leer(
+                val r = adaptador.leer(
                     host.text.toString().trim(), usuario.text.toString().trim(), contrasena.text.toString()
                 )
                 runOnUiThread {
+                    if (miGen != generacion) return@runOnUiThread
+                    botonConectar.isEnabled = true
+                    visibilityCancelar(false)
                     when (r) {
                         is Resultado.Ok -> { estado.text = ""; resultados.removeAllViews(); mostrar(resultados, r.lectura, demo = false) }
                         is Resultado.Error -> {
                             diagnosticoActual = r.diagnostico
                             estado.text = "⚠️ " + r.mensaje
-                            // Un solo botón de diagnóstico y uno de demo
-                            // (el de demo ya vive fijo en la pantalla).
+                            resultados.removeAllViews()
+                            resultados.addView(boton("Reintentar") { conectar() })
                             resultados.addView(boton("Copiar diagnóstico para Lalo") { copiarDiagnostico() })
                             resultados.addView(texto(
                                 "El diagnóstico va sanitizado, sin contraseñas ni tokens.",
@@ -163,7 +254,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-        })
+        }
         raiz.addView(boton("Ver modo demostración") {
             estado.text = ""; mostrar(resultados, Demo.lectura(), demo = true)
         })
@@ -176,18 +267,80 @@ class MainActivity : Activity() {
         val pinNuevo = campo("PIN nuevo de 4 dígitos (opcional)", clave = true).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
         }
-        raiz.addView(tarjeta(listOf(texto("Bloqueo de la app", acento), pinNuevo,
+        val interruptorHuella = Switch(this).apply {
+            text = "Entrar con huella"; setTextColor(texto); textSize = 16f
+            isChecked = store.huellaActivada()
+            setOnCheckedChangeListener { _, activada ->
+                if (activada) {
+                    if (!huellaDisponible()) {
+                        isChecked = false
+                        Toast.makeText(this@MainActivity, "Registra primero tu huella en Ajustes del teléfono", Toast.LENGTH_LONG).show()
+                    } else pedirHuella({
+                        store.guardarHuella(true)
+                        Toast.makeText(this@MainActivity, "Huella activada como entrada principal", Toast.LENGTH_SHORT).show()
+                    }, { isChecked = false; if (it != "cancelada") Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show() })
+                } else store.guardarHuella(false)
+            }
+        }
+        raiz.addView(tarjeta(listOf(texto("Ajustes · Bloqueo de la app", acento),
+            texto("La huella es la entrada principal; el PIN y la clave del módem quedan de respaldo.", suave, 14f),
+            interruptorHuella, pinNuevo,
             boton("Guardar PIN") {
                 val p = pinNuevo.text.toString()
                 if (p.length >= 4) { store.guardarPin(p); Toast.makeText(this, "PIN guardado", Toast.LENGTH_SHORT).show() }
                 else Toast.makeText(this, "El PIN debe tener al menos 4 dígitos", Toast.LENGTH_SHORT).show()
             })))
 
+
+        // Sección 11 · Mantenimiento: reinicio con confirmación reforzada
+        val estadoReinicio = texto("", suave, 14f)
+        lateinit var botonReiniciar: Button
+        botonReiniciar = boton("Reiniciar el módem") {
+            val h = host.text.toString().trim(); val u = usuario.text.toString().trim(); val c = contrasena.text.toString()
+            if (u.isBlank() || c.isBlank()) {
+                estadoReinicio.text = "Primero escribe usuario y contraseña del panel arriba."
+                return@boton
+            }
+            AlertDialog.Builder(this)
+                .setTitle("¿Reiniciar el módem?")
+                .setMessage("Se cortará el Internet y el WiFi de toda la casa por unos minutos. " +
+                    "No se borra ninguna configuración. Solo se envía un reinicio.")
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Continuar") { _, _ ->
+                    AlertDialog.Builder(this)
+                        .setTitle("Confirmación final")
+                        .setMessage("¿Seguro? Toca «Reiniciar ahora» solo si quieres reiniciar el módem en este momento.")
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Reiniciar ahora") { _, _ ->
+                            botonReiniciar.isEnabled = false
+                            val adaptador = NokiaG1425GAdapter()
+                            adaptador.progreso = { paso -> runOnUiThread { estadoReinicio.text = paso } }
+                            thread {
+                                val r = adaptador.reiniciar(h, u, c)
+                                runOnUiThread {
+                                    botonReiniciar.isEnabled = true
+                                    when (r) {
+                                        is ResultadoReinicio.Ok -> { diagnosticoActual = r.diagnostico; estadoReinicio.text = "✅ " + r.mensaje }
+                                        is ResultadoReinicio.Error -> { diagnosticoActual = r.diagnostico; estadoReinicio.text = "⚠️ " + r.mensaje }
+                                    }
+                                }
+                            }
+                        }.show()
+                }.show()
+        }
+        raiz.addView(tarjeta(listOf(
+            texto("Mantenimiento", acento),
+            texto("Reinicio del módem: útil si el Internet está lento o trabado. " +
+                "La app captura el formulario real del panel y lo envía una sola vez, " +
+                "solo tras tu confirmación. Luego espera y verifica que el panel vuelva.", suave, 14f),
+            botonReiniciar, estadoReinicio,
+            boton("Copiar diagnóstico para Lalo") { copiarDiagnostico() })))
+
         val hist = store.historial()
         if (hist.isNotEmpty()) {
             raiz.addView(tarjeta(listOf(texto("Historial local", acento)) + hist.take(10).map { texto(it, suave, 14f) }))
         }
-        raiz.addView(texto("Fase 2 · solo lectura: esta app todavía no cambia nada en tu módem.", suave, 13f).apply {
+        raiz.addView(texto("Lectura en vivo + reinicio confirmado en Mantenimiento. Nada se cambia sin tu toque.", suave, 13f).apply {
             gravity = Gravity.CENTER
         })
     }
@@ -357,32 +510,45 @@ class MainActivity : Activity() {
         contenedor.addView(texto(
             if (lectura.desdeCache) "🗄️ Última lectura guardada · $fechaTxt (caché, puede no ser de ahora)"
             else "Lectura de ahora · $fechaTxt", suave, 13f))
+        // Dashboard organizado por tarjetas/secciones
+        contenedor.addView(texto("Dashboard", acento, 18f))
         contenedor.addView(tarjeta(listOf(
-            texto("Tablero · Salud de tu Internet", acento),
+            texto("Resumen", acento),
             titulo(s.semaforo(), 22f),
             texto("Internet: " + when (s.internetOk) { true -> "conectado ✅"; false -> "sin conexión ❌"; null -> "sin dato" }),
-            texto("Fibra recibida (RX): " + (s.rxDbm?.let { "%.1f dBm".format(it) } ?: "sin dato") +
-                "  ·  enviada (TX): " + (s.txDbm?.let { "%.1f dBm".format(it) } ?: "sin dato")),
+            texto("Tiempo encendido: " + (s.uptime ?: "sin dato"), suave, 14f))))
+        contenedor.addView(tarjeta(listOf(
+            texto("Fibra óptica", acento),
+            texto("Recibida (RX): " + (s.rxDbm?.let { "%.1f dBm".format(it) } ?: "sin dato")),
+            texto("Enviada (TX): " + (s.txDbm?.let { "%.1f dBm".format(it) } ?: "sin dato")),
             texto("Lo normal en RX es entre −8 y −25 dBm. Más cerca de cero, mejor.", suave, 13f),
-            texto("Tiempo encendido: " + (s.uptime ?: "sin dato")),
-            texto("Sesión de Internet: " + (s.sesionPppoe ?: "sin dato")),
-            texto("Errores: " + (s.errores ?: "sin dato")),
-            texto("Modelo: " + (s.modelo ?: "Nokia G-1425G-A") +
-                (s.firmware?.let { " · firmware $it" } ?: "")),
-            texto("WAN: " + (s.wanEstado ?: "sin dato") +
-                (s.wanTipo?.let { " · $it" } ?: "") +
-                (s.wanIp?.let { " · IP $it" } ?: "")),
-            texto("WiFi: " + when (s.wifiOk) { true -> "activo ✅"; false -> "apagado ❌"; null -> "sin dato" } +
+            texto("Temperatura óptica: " + (s.temperaturaOptica ?: "sin dato"), suave, 14f),
+            texto("Errores: " + (s.errores ?: "sin dato"), suave, 14f))))
+        contenedor.addView(tarjeta(listOf(
+            texto("Internet · WAN", acento),
+            texto("Estado: " + (s.wanEstado ?: "sin dato") + (s.wanTipo?.let { " · $it" } ?: "")),
+            texto("Sesión PPPoE: " + (s.sesionPppoe ?: "sin dato"), suave, 14f),
+            texto("IP pública: " + (s.wanIp ?: "sin dato"), suave, 14f),
+            texto("Puerta de enlace: " + (s.wanGateway ?: "sin dato") +
+                " · DNS: " + (s.wanDns ?: "sin dato"), suave, 14f))))
+        contenedor.addView(tarjeta(listOf(
+            texto("WiFi", acento),
+            texto("Estado: " + when (s.wifiOk) { true -> "activo ✅"; false -> "apagado ❌"; null -> "sin dato" } +
                 "  ·  VoIP: " + when (s.voipOk) { true -> "activo ✅"; false -> "inactivo"; null -> "sin dato" }),
-            texto("Redes: 2.4 GHz " + (s.ssid24 ?: "sin dato") + " · 5 GHz " + (s.ssid5 ?: "sin dato"), suave, 14f)
-        )))
+            texto("2.4 GHz: " + (s.ssid24 ?: "sin dato")),
+            texto("5 GHz: " + (s.ssid5 ?: "sin dato")))))
+        contenedor.addView(tarjeta(listOf(
+            texto("Equipo", acento),
+            texto("Modelo: " + (s.modelo ?: "Nokia G-1425G-A")),
+            texto("Firmware: " + (s.firmware ?: "sin dato"), suave, 14f),
+            texto("Dispositivos según panel: " + (s.totalDispositivosPanel?.toString() ?: "sin dato"), suave, 14f))))
         val activos = lectura.dispositivos.count { it.activo }
         val porBanda = listOf("5 GHz", "2.4 GHz", "Cable", "WiFi").mapNotNull { b ->
             val n = lectura.dispositivos.count { it.banda == b && it.activo }
             if (n > 0) "$b $n" else null
         }.joinToString(" · ")
         val vistas = mutableListOf<View>(texto(
-            "Dispositivos ($activos activos de ${lectura.dispositivos.size}" +
+            "Dispositivos · $activos activos de ${lectura.dispositivos.size}" +
             (if (porBanda.isNotEmpty()) " · $porBanda" else "") + ")", acento))
         if (lectura.dispositivos.isEmpty()) vistas.add(texto("No se reconoció la lista de dispositivos.", suave))
         for (d in lectura.dispositivos) {

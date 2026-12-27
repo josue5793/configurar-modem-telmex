@@ -12,7 +12,7 @@ import java.security.MessageDigest
 import java.util.Base64
 
 /**
- * Adaptador de SOLO LECTURA para Nokia G-1425G-A (Infinitum/Telmex).
+ * Adaptador para Nokia G-1425G-A (lectura + reinicio confirmado) para Nokia G-1425G-A (Infinitum/Telmex).
  *
  * El login del panel es <form action="javascript:submit();"> con campos
  * name/pswd: el destino real y la posible transformación de la clave los
@@ -26,14 +26,17 @@ class NokiaG1425GAdapter : ModemAdapter {
 
     private val cookies = CookieManager(null, CookiePolicy.ACCEPT_ALL)
     private val diagnostico = mutableListOf<String>()
+    var progreso: (String) -> Unit = {}
+    @Volatile var cancelado: Boolean = false
     private var decKeyB64: String? = null
     private var decIvB64: String? = null
 
     private fun pedir(url: String, post: Map<String, String>? = null,
                       registrar: Boolean = true): Pair<Int, String> {
+        val t0 = System.currentTimeMillis()
         val con = URL(url).openConnection() as HttpURLConnection
-        con.connectTimeout = 8000
-        con.readTimeout = 20000
+        con.connectTimeout = 5000
+        con.readTimeout = 10000
         con.instanceFollowRedirects = true
         con.setRequestProperty("User-Agent", "ConfigurarModemTelmex/${Actualizacion.VERSION_ACTUAL} (solo lectura)")
         con.setRequestProperty("Referer", url.substringBeforeLast("/") + "/")
@@ -58,15 +61,15 @@ class NokiaG1425GAdapter : ModemAdapter {
         if (texto.contains('�')) texto = String(bytes, Charsets.ISO_8859_1)
         texto = CryptoLogin.descifrarRespuesta(texto, decKeyB64, decIvB64)
         if (registrar) diagnostico.add(
-            "${if (post == null) "GET" else "POST"} $url → $codigo (${bytes.size} bytes)")
+            "${if (post == null) "GET" else "POST"} ${url.substringAfter(hostDe(url))} → $codigo (${bytes.size} bytes, ${System.currentTimeMillis()-t0} ms)")
         return codigo to texto
     }
 
     /** POST con cuerpo crudo ya codificado; devuelve código, texto y headers. */
     private fun pedirCrudo(url: String, cuerpo: String): Triple<Int, String, Map<String, List<String>>> {
         val con = URL(url).openConnection() as HttpURLConnection
-        con.connectTimeout = 8000
-        con.readTimeout = 20000
+        con.connectTimeout = 5000
+        con.readTimeout = 10000
         con.instanceFollowRedirects = false
         con.requestMethod = "POST"
         con.doOutput = true
@@ -83,9 +86,12 @@ class NokiaG1425GAdapter : ModemAdapter {
         }
         val flujo = if (codigo in 200..399) con.inputStream else con.errorStream
         val bytes = flujo?.readBytes() ?: ByteArray(0)
-        diagnostico.add("POST $url → $codigo (${bytes.size} bytes)")
+        diagnostico.add("POST ${url.substringAfter(hostDe(url))} → $codigo (${bytes.size} bytes)")
         return Triple(codigo, String(bytes, Charsets.UTF_8), con.headerFields)
     }
+
+    private fun hostDe(url: String): String =
+        url.removePrefix("http://").removePrefix("https://").substringBefore("/")
 
     private fun transformar(clave: String, como: String): String = when (como) {
         "md5", "sha1", "sha256" -> {
@@ -119,7 +125,13 @@ class NokiaG1425GAdapter : ModemAdapter {
             if (rutasScripts.isEmpty()) "(ninguno externo)" else rutasScripts.joinToString(", "))
         val textos = Parser.scriptsEnLinea(paginaLogin).toMutableList()
         val scriptsDescargados = linkedMapOf<String, String>()
-        for (ruta in rutasScripts.take(8)) {
+        // Vía rápida 0.2.1: si nonce/token/pubkey ya vienen en la página,
+        // no descargar los 5 scripts (jquery pesa 287 KB y el panel tarda
+        // 2-8 s por petición: era gran parte del «Conectando…» eterno).
+        val viaRapida = CryptoLogin.extraerDatos(listOf(paginaLogin) + textos) != null &&
+            paginaLogin.contains("crypto_page")
+        if (viaRapida) diagnostico.add("Vía rápida: datos de login en la página, sin descargar scripts.")
+        for (ruta in if (viaRapida) emptyList() else rutasScripts.take(8)) {
             runCatching {
                 val (codigo, js) = pedir(absoluta(base, ruta))
                 if (codigo in 200..299 && js.isNotBlank()) {
@@ -128,7 +140,10 @@ class NokiaG1425GAdapter : ModemAdapter {
                 }
             }
         }
-        val plan = Parser.analizarSubmit(textos)
+        val planCrudo = Parser.analizarSubmit(textos)
+        val plan = if (viaRapida && planCrudo.transformacion != "cifrado")
+            Parser.PlanLogin("/login.cgi", "cifrado", planCrudo.fragmento, planCrudo.submitCompleto)
+        else planCrudo
         diagnostico.add("submit(): destino=${plan.destino ?: "(no descubierto)"}, " +
             "transformación=${plan.transformacion}")
         diagnostico.add("Fragmento submit(): ${plan.fragmento}")
@@ -219,12 +234,60 @@ class NokiaG1425GAdapter : ModemAdapter {
         return false
     }
 
+    /**
+     * Reinicio (Mantenimiento, sección 11): captura el formulario real de
+     * reboot.cgi autenticado y lo envía UNA sola vez. Solo debe llamarse
+     * tras confirmación reforzada de Josué en su teléfono. Después espera
+     * y verifica que el panel vuelve. Nunca se ejecuta en pruebas locales.
+     */
+    fun reiniciar(host: String, usuario: String, contrasena: String): ResultadoReinicio {
+        val base = "http://$host"
+        return try {
+            progreso("Abriendo sesión para mantenimiento…")
+            val (_, inicio) = pedir("$base/")
+            if (!Parser.pareceAutenticado(inicio) && !autenticar(base, usuario, contrasena, inicio))
+                return ResultadoReinicio.Error("No se pudo abrir sesión; no se envió ningún reinicio.", diagnostico.toList())
+            progreso("Capturando el formulario de reinicio…")
+            val (codigoForm, pagina) = pedir("$base/reboot.cgi")
+            if (codigoForm !in 200..299 || Parser.pareceLogin(pagina))
+                return ResultadoReinicio.Error("El panel no entregó la página de reinicio (HTTP $codigoForm); no se envió nada.", diagnostico.toList())
+            val form = Parser.formularioReinicio(pagina)
+                ?: return ResultadoReinicio.Error("No se reconoció el formulario de reinicio; no se envió nada. Copia el diagnóstico para Lalo.",
+                    diagnostico + Parser.estructura(mapOf("/reboot.cgi" to pagina)))
+            diagnostico.add("Formulario reinicio capturado: destino=${form.accion}, método=${form.metodo}, campos=${form.campos.keys}")
+            progreso("Enviando reinicio (un solo envío)…")
+            val destino = absoluta(base, form.accion)
+            val (codigo, _) = if (form.metodo == "GET" && form.campos.isEmpty()) pedir(destino)
+                else pedir(destino, form.campos)
+            diagnostico.add("Reinicio enviado una vez: HTTP $codigo. Esperando a que el panel vuelva…")
+            val limite = System.currentTimeMillis() + 240_000
+            var intento = 0
+            while (System.currentTimeMillis() < limite && !cancelado) {
+                Thread.sleep(5000); intento++
+                progreso("Esperando al módem… ${intento * 5} s")
+                val vuelve = runCatching {
+                    val (c, html) = pedir("$base/", registrar = false)
+                    c in 200..299 && html.isNotBlank()
+                }.getOrDefault(false)
+                if (vuelve) {
+                    diagnostico.add("Panel respondió de nuevo tras ~${intento * 5} s.")
+                    return ResultadoReinicio.Ok("El módem se reinició y el panel ya responde. Toca «Conectar y revisar» para ver el tablero.", diagnostico.toList())
+                }
+            }
+            ResultadoReinicio.Error("Se envió el reinicio una vez, pero el panel no respondió en 4 minutos. Revisa las luces del módem y tu WiFi; no reenvíes el reinicio a ciegas.", diagnostico.toList())
+        } catch (e: Exception) {
+            ResultadoReinicio.Error("No se completó el reinicio: ${e.message}. Si el módem está reiniciando, espera unos minutos.", diagnostico.toList())
+        }
+    }
+
     override fun leer(host: String, usuario: String, contrasena: String): Resultado {
         val base = "http://$host"
         try {
+            progreso("1/4 Abriendo la página del módem…")
             val (_, inicio) = pedir("$base/")
             var autenticado = Parser.pareceAutenticado(inicio)
             if (!autenticado) {
+                progreso("2/4 Iniciando sesión cifrada…")
                 autenticado = autenticar(base, usuario, contrasena, inicio)
                 if (!autenticado) {
                     return Resultado.Error(
@@ -238,21 +301,42 @@ class NokiaG1425GAdapter : ModemAdapter {
             // Rutas CGI reales del firmware (verificadas en el panel de Josué)
             // Rutas verificadas en casa 26-dic-2026 (200). La vieja
             // /show_lan_status.cgi daba 404; la correcta es lan_status?lan.
+            // Esenciales del tablero (0.2.1): 4 CGI en paralelo en vez de
+            // 6 secuenciales. device_status/lan?lan quedan fuera del
+            // camino crítico (modelo/SSID ya vienen en overview).
             val rutasSalud = listOf(
-                "/device_status.cgi", "/overview.cgi", "/wan_status.cgi?gpon",
-                "/show_wan_status.cgi?ipv4", "/lan_status.cgi?lan")
+                "/overview.cgi", "/wan_status.cgi?gpon", "/show_wan_status.cgi?ipv4")
             val rutaDispositivos = "/lan_status.cgi?wlan"
+            val nombres = mapOf(
+                "/overview.cgi" to "visión general", "/wan_status.cgi?gpon" to "fibra",
+                "/show_wan_status.cgi?ipv4" to "Internet (WAN)",
+                rutaDispositivos to "dispositivos")
 
             fun descargar(rutas: List<String>): MutableMap<String, String> {
-                val paginas = mutableMapOf<String, String>()
-                for (ruta in rutas) {
-                    runCatching {
-                        val (codigo, html) = pedir(base + ruta)
-                        if (codigo in 200..299 && html.length > 100) paginas[ruta] = html
+                val paginas = java.util.concurrent.ConcurrentHashMap<String, String>()
+                val pool = java.util.concurrent.Executors.newFixedThreadPool(rutas.size)
+                val tareas = rutas.map { ruta ->
+                    pool.submit {
+                        if (!cancelado) runCatching {
+                            val (codigo, html) = pedir(base + ruta)
+                            if (codigo in 200..299 && html.length > 100) paginas[ruta] = html
+                            progreso("3/4 Leyendo ${nombres[ruta] ?: ruta}… listo")
+                        }.onFailure {
+                            diagnostico.add("Sin respuesta de ${nombres[ruta] ?: ruta} " +
+                                "(${it.javaClass.simpleName}); se sigue con lo demás.")
+                        }
                     }
                 }
-                return paginas
+                // Techo total: nunca colgada; lo que no llegó va «sin dato».
+                val limite = System.currentTimeMillis() + 25000
+                for (t in tareas) {
+                    val resta = limite - System.currentTimeMillis()
+                    runCatching { t.get(maxOf(resta, 1), java.util.concurrent.TimeUnit.MILLISECONDS) }
+                }
+                pool.shutdownNow()
+                return paginas.toMutableMap()
             }
+            progreso("3/4 Leyendo fibra, Internet y dispositivos…")
 
             var paginas = descargar(rutasSalud + rutaDispositivos)
             // Sesión expirada a mitad de camino: reautenticar una vez
@@ -264,6 +348,7 @@ class NokiaG1425GAdapter : ModemAdapter {
                 }
             }
 
+            progreso("4/4 Armando tu tablero…")
             val utiles = paginas.filterValues { !Parser.pareceLogin(it) }
             val salud = Parser.tablero(utiles)
             val dispositivos = Parser.dispositivos(
@@ -276,6 +361,7 @@ class NokiaG1425GAdapter : ModemAdapter {
                 "cable ${dispositivos.count { it.banda == "Cable" }}), " +
                 "RX ${salud.rxDbm?.let { "%.1f dBm".format(it) } ?: "sin dato"}, " +
                 "WAN ${salud.wanEstado ?: "sin dato"}.")
+            diagnostico.addAll(Parser.estructura(utiles))
             if (utiles.isEmpty()) {
                 return Resultado.Error(
                     "La sesión abrió pero el módem no entregó páginas de estado. " +
@@ -290,7 +376,7 @@ class NokiaG1425GAdapter : ModemAdapter {
         } catch (e: ConnectException) {
             return Resultado.Error("No estás en la red de Casa o el módem no responde en $host.", diagnostico.toList())
         } catch (e: SocketTimeoutException) {
-            return Resultado.Error("El módem tardó demasiado en responder. Inténtalo de nuevo cerca de él.", diagnostico.toList())
+            return Resultado.Error("El módem tardó demasiado en responder (timeout). Revisa que estés en tu WiFi y toca «Reintentar».", diagnostico.toList())
         } catch (e: Exception) {
             return Resultado.Error("Error de conexión: ${e.message}", diagnostico.toList())
         }

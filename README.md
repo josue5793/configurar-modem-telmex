@@ -1,59 +1,79 @@
 # Configurar Módem Telmex
 
-App Android para administrar el módem Telmex (Nokia G-1425G-A) y la red
-local: salud de la fibra, dispositivos conectados, WiFi y mantenimiento
-por fases. Antes se llamó Navaja Suiza; Josué la renombró el 26-dic-2026
-y el repo es `josue5793/configurar-modem-telmex`.
+![Logo](res/drawable-nodpi/logo.png)
 
-Documentación: `documentacion/mapa-interfaz-modem.md` (mapa completo del
-panel), `documentacion/diseno-app.md`, `documentacion/pantallas-y-decisiones.md`
-(bienvenida, logo y nombre) y `documentacion/login-cifrado-0-1-3.md` y `documentacion/fase-2-lectura-0-2-0.md`.
+App Android para administrar el módem Telmex **Nokia G-1425G-A**
+(Infinitum) y la red local desde el teléfono: salud de la fibra,
+dispositivos conectados, WiFi y mantenimiento por fases. Antes se llamó
+Navaja Suiza; Josué la renombró el 26-dic-2026 y el repo es
+[`josue5793/configurar-modem-telmex`](https://github.com/josue5793/configurar-modem-telmex).
+El logo (módem azul oscuro con WiFi turquesa/verde y palomita) lo eligió
+Josué ese mismo día.
 
-## 0.2.0 — Fase 2 lectura
+## Estado real
 
-Login cifrado confirmado en casa de Josué (299 + X-SID). Tablero con
-fibra Rx/Tx, WAN, WiFi/VoIP, SSID y equipo; dispositivos por banda;
-caché cifrada con fecha; ruta `lan_status.cgi?lan` corregida. Corrección
-de la captura 0.1.3: 299 + X-SID transiciona al tablero sin rechazo
-pegado ni botones duplicados. Sin escrituras al módem todavía.
-Detalle en `documentacion/fase-2-lectura-0-2-0.md`.
+- **Login cifrado probado en el módem de Josué** (26-dic-2026): el panel
+  cifra con AES-CBC + RSA PKCS#1 v1.5 hacia `/login.cgi`; la app replica
+  la receta exacta del diagnóstico y obtuvo **299 + X-SID**, con las
+  páginas de estado en 200. Un solo intento por toque.
+- **Fase 2 lectura:** dashboard con fibra Rx/Tx, WAN, WiFi/VoIP, SSID,
+  equipo y dispositivos por banda; caché cifrada con fecha. En la
+  primera prueba real el tablero salió «sin dato» porque el parser no
+  coincidía con el HTML verdadero; la 0.3.0 trae parser tolerante y
+  diagnóstico de estructura sanitizado para afinarlo con evidencia.
+- **0.3.0:** entrada con **huella** como desbloqueo principal (PIN y
+  clave del módem de respaldo, interruptor en Ajustes), **dashboard
+  organizado** por tarjetas (Resumen, Fibra, Internet/WAN, WiFi, Equipo,
+  Dispositivos) y **reinicio del módem** en Mantenimiento con
+  confirmación reforzada, un solo envío tras capturar el formulario
+  real de `reboot.cgi` y verificación de que el panel vuelve. El
+  reinicio no se probó contra el módem real desde el entorno de
+  construcción; la prueba es de Josué en su teléfono.
 
-## 0.1.3 — login cifrado exacto
-Replica el cifrado del panel según el diagnóstico de Josué (AES-CBC +
-RSA PKCS#1 v1.5 hacia `/login.cgi`, éxito 299 + X-SID), un solo intento
-por toque. Logo elegido por Josué y bienvenida aprobada. Actualizador:
-descarga sola en segundo plano desde Releases de este repo y avisa para
-instalar con un toque. Confirmado en su WiFi el 26-dic-2026.
+Detalle en `documentacion/version-0-3-0.md`,
+`documentacion/fase-2-lectura-0-2-0.md` y
+`documentacion/login-cifrado-0-1-3.md`. Mapa completo del panel en
+`documentacion/mapa-interfaz-modem.md`, diseño en
+`documentacion/diseno-app.md` y pantallas/decisiones en
+`documentacion/pantallas-y-decisiones.md`.
 
-## Fase 1 (solo lectura)
+## Instalación y actualización
 
-Perfil «Casa» para Nokia G-1425G-A (Infinitum/Telmex): tablero de salud con
-semáforo de fibra, dispositivos por banda, historial local y modo demostración.
-La app no modifica nada en el módem. Plan completo en `docs/plan-fase-1.md`.
+El APK se publica en
+[GitHub Releases](https://github.com/josue5793/configurar-modem-telmex/releases)
+como latest y también dentro del repo en `releases/`. Misma firma de
+desarrollo en todas las versiones: cada una se instala encima de la
+anterior. Android puede pedir permitir instalar aplicaciones
+desconocidas la primera vez.
 
-La 0.1.1 corrige el login contra el panel real (formulario
-`javascript:submit();`, campos `name`/`pswd`, análisis de los scripts de la
-página y rutas CGI del firmware) y agrega el actualizador: al abrir y con el
-botón «Buscar actualización» consulta el último Release de este repo público,
-avisa si hay versión nueva y, solo con confirmación del usuario, descarga el
-APK, verifica tamaño/hash y abre el instalador de Android.
+La app se actualiza sola: al abrir consulta el último Release de este
+repo público, descarga el APK en segundo plano, verifica tamaño y
+SHA-256 y avisa para instalar con un toque (Android no permite
+instalación silenciosa fuera de la tienda). También hay botón «Buscar
+actualización».
+
+Solo funciona dentro de la red local del módem (perfil Casa,
+`192.168.1.254` precargado). Fuera de casa muestra la última lectura
+guardada con su fecha.
+
+## Issues
+
+- [#8 Fase 2: lectura completa](https://github.com/josue5793/configurar-modem-telmex/issues/8)
+- [#12 Fase 6: mantenimiento y reinicio](https://github.com/josue5793/configurar-modem-telmex/issues/12)
+- [#9 escrituras WiFi](https://github.com/josue5793/configurar-modem-telmex/issues/9) ·
+  [#10 dispositivos y control parental](https://github.com/josue5793/configurar-modem-telmex/issues/10) ·
+  [#11 puertos y aplicaciones](https://github.com/josue5793/configurar-modem-telmex/issues/11)
 
 ## Compilar
 
-Requisitos: JDK 17, Kotlin compiler y Android SDK 34 en `~/workspace/.tools`.
-`./build.sh` corre las pruebas de parseo y genera `build/Configurar-Modem-Telmex-0.2.0.apk`
-(firma de desarrollo para el primer lanzamiento).
+Requisitos: JDK 17, Kotlin compiler y Android SDK 34 en
+`~/workspace/.tools`. `./build.sh` corre las pruebas locales y genera
+`build/Configurar-Modem-Telmex-<versión>.apk` firmado.
 
 ## Seguridad
 
-Las credenciales del módem se guardan cifradas con el almacén seguro de
-Android y nunca salen del teléfono. Bloqueo opcional con PIN.
-
-La 0.1.2 es de diagnóstico: el panel cifra el login con
-`crypto_page.encrypt_post_data(pubkey, postdata)` (RSA/JSEncrypt + SJCL,
-con csrf_token, nonce, enckey y enciv), así que los intentos en plano/MD5
-no pueden funcionar. Cuando el login falla, «Copiar diagnóstico para Lalo»
-incluye el `crypto_page.js` completo, la definición de `pubkey` (clave
-pública) y `submit()` completo sanitizado, sin contraseñas ni tokens, para
-implementar el protocolo exacto en la siguiente versión. Si se detecta
-login cifrado, la app ya no intenta claves en plano ni MD5.
+Las credenciales del módem se guardan cifradas con Android Keystore y
+nunca salen del teléfono ni entran al repo. Entrada con huella y PIN
+opcional. Diagnósticos sanitizados: sin contraseñas, tokens, IP, MAC ni
+SSID. Ninguna escritura al módem ocurre sin toque y confirmación de
+Josué; el reinicio captura el formulario real y se envía una sola vez.

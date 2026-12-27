@@ -286,5 +286,17 @@ fun main() {
     afirmar(CacheLectura.decodificar("basura")?.dispositivos?.isEmpty() != false,
         "caché corrupta no truena")
 
+
+    // Formulario de reinicio capturado, sin ejecutarlo
+    val rebootFx = """<form action="/reboot.cgi" method="post">
+        <input type="hidden" name="csrf_token" value="ejemplo">
+        <input type="submit" name="reboot" value="Reiniciar"></form>"""
+    val formReboot = Parser.formularioReinicio(rebootFx)
+    afirmar(formReboot?.accion == "/reboot.cgi" && formReboot.metodo == "POST", "reboot destino/método")
+    afirmar(formReboot?.campos?.keys == setOf("csrf_token", "reboot"), "reboot campos capturados")
+    afirmar(Parser.formularioReinicio("<html>sin formulario</html>") == null, "reboot sin form no inventa")
+    val estructura = Parser.estructura(mapOf("/reboot.cgi" to rebootFx))
+    afirmar(estructura.isNotEmpty(), "diagnóstico de estructura")
+
     println("TODAS LAS PRUEBAS PASARON")
 }
