@@ -104,6 +104,23 @@ en una interfaz propia, segura y clara.
 - Cambios en WAN/PPPoE, LOID/SLID y aprovisionamiento: son del
   proveedor; la app los muestra enmascarados, no los edita.
 
+
+## Comparación: lo que ya hay (0.1.2) contra el mapa completo
+
+| Capacidad | 0.1.2 hoy | Mapa completo | Falta |
+|---|---|---|---|
+| Perfil Casa y credenciales cifradas | Sí | — | Perfil Escuela (después, con permiso) |
+| Actualizador desde Releases | Sí | — | Nada |
+| Diagnóstico de login cifrado | Sí, captura `crypto_page.js` | Login RSA + SJCL a `/login.cgi` | Ejecutarlo en casa y construir la 0.1.3; no a ciegas |
+| Rutas CGI de estado/dispositivos/fibra | Conocidas y en el adaptador | Estado completo (9 rutas) | VoIP y estadísticas en pantalla |
+| Lectura WiFi/DHCP/DNS/firewall/puertos/DDNS | No | Red, Seguridad y Aplicaciones completas | Fase 2 |
+| Escrituras (WiFi, reinicio, filtros, puertos) | No | Formularios en todo el panel | Captura verificada + Fases 3-5 |
+| Mantenimiento (respaldo, diagnósticos, registro) | No | Sección completa | Fase 6 |
+
+**Orden de construcción propuesto:** 1) diagnóstico en casa → login cifrado 0.1.3 (Fase 1 funcional); 2) lectura completa Fase 2; 3) aviso de dispositivo nuevo (#5); 4) escrituras WiFi/reinicio Fase 3; 5) dispositivos/control parental Fase 4; 6) puertos Fase 5; 7) mantenimiento Fase 6.
+
+Este diseño queda como **propuesta para aprobación de Josué** antes de construir escrituras. Lo ya preparado: mapa, diseño e issues por fase (#8 a #12, más #4 actualizado).
+
 ## Siguiente paso
 
 Josué ejecuta la 0.1.2 en su WiFi, toca «Conectar y revisar» y pega el
