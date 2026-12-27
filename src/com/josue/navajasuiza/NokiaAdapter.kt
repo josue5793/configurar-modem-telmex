@@ -252,7 +252,7 @@ class NokiaG1425GAdapter : ModemAdapter {
         // Diagnóstico del intento, sanitizado al salir: solo pasos,
         // códigos y nombres de campos; nunca valores ni credenciales.
         diagnostico.add("Reinicio solicitado desde Mantenimiento tras " +
-            "confirmación reforzada en dos pasos de Josué (0.5.0).")
+            "confirmación reforzada en dos pasos de Josué (0.5.1).")
         return try {
             progreso("Abriendo sesión para mantenimiento…")
             val (_, inicio) = pedir("$base/")
@@ -262,15 +262,36 @@ class NokiaG1425GAdapter : ModemAdapter {
             val (codigoForm, pagina) = pedir("$base/reboot.cgi")
             if (codigoForm !in 200..299 || Parser.pareceLogin(pagina))
                 return ResultadoReinicio.Error("El panel no entregó la página de reinicio (HTTP $codigoForm); no se envió nada.", Parser.sanitizarDiagnostico(diagnostico))
-            val form = Parser.formularioReinicio(pagina)
-                ?: return ResultadoReinicio.Error("No se reconoció el formulario de reinicio; no se envió nada. Copia el diagnóstico para Lalo.",
-                    Parser.sanitizarDiagnostico(diagnostico + Parser.estructura(mapOf("/reboot.cgi" to pagina))))
-            diagnostico.add("Formulario reinicio capturado: destino=${form.accion}, método=${form.metodo}, campos=${form.campos.keys}")
             progreso("Enviando reinicio (un solo envío)…")
-            val destino = absoluta(base, form.accion)
-            val (codigo, _) = if (form.metodo == "GET" && form.campos.isEmpty()) pedir(destino)
-                else pedir(destino, form.campos)
-            diagnostico.add("Reinicio enviado una vez: HTTP $codigo. Esperando a que el panel vuelva…")
+            // Envío exacto de la consola de Josué (0.5.1): sin
+            // formulario, POST /reboot.cgi?reboot con cuerpo "data",
+            // una sola vez. Respaldo: formulario capturado si el
+            // firmware cambiara. Sin reconocimiento no se envía nada.
+            val codigo: Int
+            if (Parser.reinicioExacto(pagina)) {
+                diagnostico.add("Reinicio exacto reconocido: botón do_reboot, " +
+                    "POST /reboot.cgi?reboot, cuerpo data (evidencia de consola).")
+                val (c, respuesta, _) = pedirCrudo("$base/reboot.cgi?reboot", "data")
+                codigo = c
+                val msg = Parser.msgReinicio(respuesta)
+                diagnostico.add("Respuesta del reinicio: HTTP $codigo, msg=${msg ?: "(sin msg)"}.")
+                if (msg == "qtnupgrading") {
+                    return ResultadoReinicio.Error(
+                        "La placa WiFi (QTN) se está actualizando: el panel pide " +
+                        "esperar 2 minutos y volver a intentarlo. No se reinició nada.",
+                        Parser.sanitizarDiagnostico(diagnostico))
+                }
+            } else {
+                val form = Parser.formularioReinicio(pagina)
+                    ?: return ResultadoReinicio.Error("No se reconoció el mecanismo de reinicio; no se envió nada. Copia el diagnóstico para Lalo.",
+                        Parser.sanitizarDiagnostico(diagnostico + Parser.estructura(mapOf("/reboot.cgi" to pagina))))
+                diagnostico.add("Formulario reinicio capturado: destino=${form.accion}, método=${form.metodo}, campos=${form.campos.keys}")
+                val destino = absoluta(base, form.accion)
+                codigo = if (form.metodo == "GET" && form.campos.isEmpty()) pedir(destino).first
+                    else pedir(destino, form.campos).first
+                diagnostico.add("Reinicio enviado una vez: HTTP $codigo.")
+            }
+            diagnostico.add("Esperando a que el panel caiga y vuelva…")
             // Verificación de regreso: se espera a que el panel deje
             // de responder y vuelva; responder al instante no prueba
             // el reinicio. Si nunca cae en 60 s, se reporta incierto

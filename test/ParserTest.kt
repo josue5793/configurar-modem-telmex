@@ -550,7 +550,7 @@ fun main() {
     afirmar(!Actualizacion.esNueva("v0.4.1", "0.4.1"), "0.4.1 no se reinstala")
 
     // --- 0.4.2: diagnóstico completo + dispositivos tolerante ---
-    afirmar(Actualizacion.VERSION_ACTUAL == "0.5.0", "VERSION_ACTUAL 0.5.0")
+    afirmar(Actualizacion.VERSION_ACTUAL == "0.5.1", "VERSION_ACTUAL 0.5.1")
     afirmar(Actualizacion.esNueva("v0.4.2", "0.4.1"), "0.4.2 nueva sobre 0.4.1")
     afirmar(!Actualizacion.esNueva("v0.4.2", "0.4.2"), "0.4.2 no se reinstala")
     // devicelist como arreglos posicionales con interfaz e IP
@@ -768,6 +768,31 @@ fun main() {
         !diagReboot.contains("192.168.1.254") &&
         diagReboot.contains("confirmación reforzada en dos pasos"),
         "0.5.0 diagnóstico de reinicio sanitizado")
+
+    // 0.5.1 reinicio exacto (consola de Josué): sin formulario,
+    // botón do_reboot, POST ?reboot cuerpo data, msg JSON.
+    val reboot051 = """<input type="button" id="do_reboot" class="buttonX" value="Reiniciar">
+        <script>$("#do_reboot").click(function(){
+        var confirm = window.confirm(translateText('Do you want to reboot the device?'));
+        if(confirm == true){ $.ajax({type:'POST',
+        url:self.location.pathname +"?reboot", data:'data'})
+        .done(function(data){ data = $.parseJSON(data);
+        if (data.msg =="qtnupgrading") { return; } }) }})</script>"""
+    afirmar(Parser.reinicioExacto(reboot051),
+        "0.5.1 reinicio exacto reconocido sin formulario")
+    afirmar(!Parser.reinicioExacto("<html>sin boton</html>"),
+        "0.5.1 sin marcas no se reconoce ni se envía")
+    afirmar(Parser.msgReinicio("{\"msg\":\"done reboot\"}") == "done reboot",
+        "0.5.1 msg done reboot parseado")
+    afirmar(Parser.msgReinicio("{\"msg\":\"qtnupgrading\"}") == "qtnupgrading",
+        "0.5.1 msg qtnupgrading parseado")
+    afirmar(Parser.msgReinicio("<html>sin json</html>") == null,
+        "0.5.1 sin msg devuelve null")
+    val diag051 = Parser.sanitizarDiagnostico(listOf(
+        "Reinicio exacto reconocido: botón do_reboot, POST /reboot.cgi?reboot, cuerpo data (evidencia de consola).",
+        "Respuesta del reinicio: HTTP 200, msg=qtnupgrading.")).joinToString("\n")
+    afirmar(diag051.contains("msg=qtnupgrading") && !diag051.contains("192.168"),
+        "0.5.1 diagnóstico de reinicio sanitizado con msg")
 
     println("TODAS LAS PRUEBAS PASARON")
 }

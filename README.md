@@ -12,6 +12,16 @@ Josué ese mismo día.
 
 ## Estado real
 
+- **0.5.1 reinicio exacto:** Josué probó la 0.5.0 y el módem no se
+  reinició: `reboot.cgi` no tiene formulario. Su evidencia de
+  consola mostró botón `INPUT#do_reboot` sin `onclick` y listener
+  jQuery con `POST` a `pathname+"?reboot"` y cuerpo `data`,
+  respuesta JSON `data.msg` (`qtnupgrading` = placa WiFi
+  actualizando, esperar 2 min). La 0.5.1 replica ese envío exacto
+  una sola vez tras confirmación en dos pasos, parsea `msg`,
+  verifica caída y regreso del panel y diagnostica sanitizado.
+  Detalle en `documentacion/version-0-5-1-reinicio-exacto.md`.
+
 - **0.5.0 sección 3, Dispositivos/WiFi + reinicio:** el diagnóstico
   completo 0.4.3 de Josué mostró que `devicelist` es una expresión
   vacía y la lista real es `device_cfg` (arreglo de hosts con

@@ -1199,6 +1199,27 @@ object Parser {
     /** Formulario de acción (p. ej. reinicio): destino, método y campos a enviar tal cual. */
     data class FormularioAccion(val accion: String, val metodo: String, val campos: Map<String, String>)
 
+    /**
+     * Reinicio exacto (evidencia de consola de Josué, 0.5.1):
+     * reboot.cgi NO tiene formulario; botón INPUT#do_reboot.buttonX
+     * «Reiniciar» sin onclick, listener jQuery con window.confirm y
+     * $.ajax POST a pathname+"?reboot" con data:'data'. Respuesta
+     * JSON con data.msg; "qtnupgrading" = placa WiFi QTN
+     * actualizando, esperar 2 minutos. Solo se reconoce si la
+     * página trae esas tres marcas; si no, null y no se envía nada.
+     */
+    fun reinicioExacto(html: String): Boolean {
+        val bajo = html.lowercase()
+        return bajo.contains("do_reboot") &&
+            (bajo.contains("?reboot") || bajo.contains("pathname")) &&
+            bajo.contains("qtnupgrading")
+    }
+
+    /** msg de la respuesta JSON del reinicio, o null si no viene. */
+    fun msgReinicio(respuesta: String): String? =
+        Regex(""""msg"\s*:\s*"([^"]*)"""").find(respuesta)
+            ?.groupValues?.get(1)?.trim()?.ifBlank { null }
+
     fun formularioReinicio(html: String): FormularioAccion? {
         for (f in Regex("(?is)<form[^>]*>(.*?)</form>").findAll(html)) {
             val bloque = f.value; val bajo = bloque.lowercase()

@@ -1,5 +1,12 @@
 # Releases
 
+Configurar Módem Telmex 0.5.1 — reinicio exacto: `reboot.cgi` sin
+formulario, botón `do_reboot`, `POST /reboot.cgi?reboot` con cuerpo
+`data` una sola vez tras confirmación en dos pasos, parseo de
+`msg` (`qtnupgrading` = esperar 2 min), verificación de caída y
+regreso del panel. `versionCode=17`. Detalle en
+`documentacion/version-0-5-1-reinicio-exacto.md`.
+
 Configurar Módem Telmex 0.5.0 — sección 3 Dispositivos/WiFi +
 reinicio en Mantenimiento: parser exacto de `device_cfg` (la lista
 real; `devicelist` era una expresión vacía), activos por `Active`,
