@@ -183,7 +183,7 @@ class MainActivity : Activity() {
     private fun pantallaPrincipal() {
         raiz.removeAllViews()
         raiz.addView(titulo("Configurar Módem Telmex"))
-        raiz.addView(texto("Perfil Casa · Nokia G-1425G-A · v${Actualizacion.VERSION_ACTUAL}", suave, 14f))
+        raiz.addView(texto("Perfil Casa · Nokia G-1425G-A · v${versionInstalada()}", suave, 14f))
 
         val act = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         contenedorActualizacion = act
@@ -358,6 +358,11 @@ class MainActivity : Activity() {
 
     // ---- Actualizador (issue #7): consulta Releases del repo público ----
 
+    /** Versión real instalada (versionName del paquete), nunca una constante vieja. */
+    private fun versionInstalada(): String = runCatching {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: Actualizacion.VERSION_ACTUAL
+    }.getOrElse { Actualizacion.VERSION_ACTUAL }
+
     private fun buscarActualizacion(manual: Boolean) {
         val cont = contenedorActualizacion ?: return
         if (manual) {
@@ -384,19 +389,19 @@ class MainActivity : Activity() {
                     release == null -> if (manual) cont2.addView(texto(
                         "No se pudo revisar si hay actualización (sin Internet o GitHub no respondió).",
                         suave, 14f))
-                    Actualizacion.esNueva(release.tag) && release.urlApk != null -> {
+                    Actualizacion.esNueva(release.tag, versionInstalada()) && release.urlApk != null -> {
                         releasePendiente = release
                         val notas = release.notas.trim().take(600)
                         val aviso = tarjeta(listOf(
                             texto("⬆️ Actualización disponible: ${release.tag}", Color.parseColor("#F2B705")),
-                            texto("Tienes la v${Actualizacion.VERSION_ACTUAL}. Se está descargando sola en segundo plano…", suave, 14f),
+                            texto("Tienes la v${versionInstalada()}. Se está descargando sola en segundo plano…", suave, 14f),
                             texto(notas.ifEmpty { "Sin notas de la versión." }, suave, 14f)
                         ))
                         cont2.addView(aviso)
                         descargarEnSegundoPlano(release, aviso)
                     }
                     manual -> cont2.addView(texto(
-                        "✅ Ya tienes la última versión (v${Actualizacion.VERSION_ACTUAL}).", suave, 14f))
+                        "✅ Ya tienes la última versión (v${versionInstalada()}).", suave, 14f))
                 }
             }
         }

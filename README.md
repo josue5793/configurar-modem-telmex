@@ -19,6 +19,9 @@ Josué ese mismo día.
 - **Método sección por sección** (desde la 0.3.1): se construye una
   sección, Josué la prueba en su WiFi y, si pasa, se agrega la
   siguiente. Dashboard en tarjetas identificables aprobado.
+- **0.4.1 corrección del actualizador:** la versión mostrada/comparada
+  se lee del paquete instalado, no de una constante (la 0.4.0 se veía
+  0.3.4). Detalle en `documentacion/version-0-4-1-actualizador.md`.
 - **0.4.0 sección 2, Internet/WAN:** la sección 1 (fibra) pasó en el
   módem real con RX −16.6 dBm. Internet ahora manda desde
   `uplink_status.ConnectionStat`/`wan_conns` (la misma lectura del

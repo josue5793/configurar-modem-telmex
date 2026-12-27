@@ -545,5 +545,12 @@ fun main() {
         !estructura04.contains("192.168.1.50"),
         "diagnóstico dispositivos sin nombres ni IP")
 
+    // --- 0.4.1: regresión versión mostrada (constante vieja 0.3.4) ---
+    afirmar(Actualizacion.VERSION_ACTUAL == "0.4.1", "VERSION_ACTUAL 0.4.1")
+    afirmar(Actualizacion.esNueva("v0.4.1", "0.4.0"), "0.4.1 nueva sobre 0.4.0")
+    afirmar(Actualizacion.esNueva("v0.4.1", "0.3.4"), "0.4.1 nueva sobre 0.3.4")
+    afirmar(!Actualizacion.esNueva("v0.4.1", "0.4.1"), "0.4.1 no se reinstala")
+    afirmar(!Actualizacion.esNueva("v0.4.0", "0.4.1"), "0.4.0 no baja sobre 0.4.1")
+
     println("TODAS LAS PRUEBAS PASARON")
 }
