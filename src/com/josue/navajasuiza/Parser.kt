@@ -1023,8 +1023,8 @@ object Parser {
             t = Regex("(?i)\\b[0-9a-f]{2}([:-][0-9a-f]{2}){5}\\b")
                 .replace(t, "[MAC]")
             t = Regex("\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b").replace(t, "[IP]")
-            t = Regex("(?i)(password|passwd|pswd|token|nonce|csrf_token|sid)" +
-                "(\\s*[:=]\\s*)[^\\s,;\"']+").replace(t, "$1$2***")
+            t = Regex("(?i)(password|passwd|pswd|token|nonce|csrf_token|csrf|session_id|sid)" +
+                "(\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*'|[^\\s,;\"']+)").replace(t, "$1$2***")
             t = Regex("(?i)(serialnumber|serial|serie)(\\s*[:=]\\s*)[^\\s,;\"']+")
                 .replace(t, "$1$2***")
             // SSID con valor asignado nunca sale; «wlan_ssid elementos»
@@ -1316,6 +1316,29 @@ object Parser {
                         "otras=" + otros.joinToString(",")
                             .ifEmpty { "(ninguna)" }))
                     .joinToString("; "))
+    }
+
+
+    /** Diagnóstico sanitizado de reboot.cgi (0.5.3): estructura, scripts,
+     * marcas de cifrado/sesión y fragmento AJAX sin valores secretos. */
+    fun diagnosticoPaginaReinicio(html: String): List<String> {
+        val scripts = scriptsEn(html)
+        val bajo = html.lowercase()
+        val marcas = listOf("pubkey","session_id","csrf","nonce","crypto_page",
+            "ajaxsetup","encrypt_post_data","do_reboot","qtnupgrading")
+            .filter { bajo.contains(it) }
+        val idx = listOf(bajo.indexOf("do_reboot"), bajo.indexOf("$.ajax"))
+            .filter { it >= 0 }.minOrNull() ?: -1
+        val fragmento = if (idx >= 0) sanitizarDiagnostico(listOf(sanitizarJs(
+            html.substring(maxOf(0, idx - 300), minOf(html.length, idx + 1400))))).first()
+            else "(sin fragmento AJAX localizado)"
+        return listOf(
+            "Página reinicio scripts: " + scripts.joinToString(", ")
+                .ifEmpty { "(ninguno externo)" },
+            "Página reinicio marcas: " + marcas.joinToString(", ")
+                .ifEmpty { "(ninguna)" },
+            "Página reinicio fragmento AJAX sanitizado: $fragmento"
+        ) + estructura(mapOf("/reboot.cgi" to html))
     }
 
     fun formularioReinicio(html: String): FormularioAccion? {

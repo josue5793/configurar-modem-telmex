@@ -550,7 +550,7 @@ fun main() {
     afirmar(!Actualizacion.esNueva("v0.4.1", "0.4.1"), "0.4.1 no se reinstala")
 
     // --- 0.4.2: diagnóstico completo + dispositivos tolerante ---
-    afirmar(Actualizacion.VERSION_ACTUAL == "0.5.2", "VERSION_ACTUAL 0.5.2")
+    afirmar(Actualizacion.VERSION_ACTUAL == "0.5.3", "VERSION_ACTUAL 0.5.3")
     afirmar(Actualizacion.esNueva("v0.4.2", "0.4.1"), "0.4.2 nueva sobre 0.4.1")
     afirmar(!Actualizacion.esNueva("v0.4.2", "0.4.2"), "0.4.2 no se reinstala")
     // devicelist como arreglos posicionales con interfaz e IP
@@ -835,6 +835,28 @@ fun main() {
         "0.5.2 respuesta HTML sin msg visible sanitizada")
     afirmar(Actualizacion.esNueva("v0.5.2", "0.5.1"),
         "0.5.2 nueva sobre 0.5.1")
+
+
+    // 0.5.3 página reinicio sanitizada + slots conceptuales
+    val pagina053 = """<script src="js_glb/crypto_page.js"></script>
+    <script>var pubkey="PUB"; var session_id="SIDSECRETO053";
+    var csrf_token="TOKSECRETO053"; $.ajaxSetup({headers:{}});
+    $("#do_reboot").click(function(){ $.ajax({type:'POST',
+    url:self.location.pathname+"?reboot", data:'data'})
+    .done(function(data){ if(data.msg=="qtnupgrading") return; })});
+    </script>"""
+    val diagPagina053 = Parser.diagnosticoPaginaReinicio(pagina053)
+        .joinToString("\n")
+    afirmar(diagPagina053.contains("crypto_page.js") &&
+        diagPagina053.contains("session_id") &&
+        diagPagina053.contains("do_reboot") &&
+        diagPagina053.contains("qtnupgrading"),
+        "0.5.3 pagina reinicio estructura/scripts/AJAX")
+    afirmar(!diagPagina053.contains("SIDSECRETO053") &&
+        !diagPagina053.contains("TOKSECRETO053"),
+        "0.5.3 pagina reinicio sin secretos")
+    afirmar(Actualizacion.esNueva("v0.5.3", "0.5.2"),
+        "0.5.3 nueva sobre 0.5.2")
 
     println("TODAS LAS PRUEBAS PASARON")
 }

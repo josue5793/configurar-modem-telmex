@@ -32,6 +32,7 @@ class NokiaG1425GAdapter : ModemAdapter {
     private var ultimoLogin299: Boolean = false
     private var decKeyB64: String? = null
     private var decIvB64: String? = null
+    private var xSid: String? = null
 
     private fun pedir(url: String, post: Map<String, String>? = null,
                       registrar: Boolean = true,
@@ -45,6 +46,7 @@ class NokiaG1425GAdapter : ModemAdapter {
         con.setRequestProperty("Referer", url.substringBeforeLast("/") + "/")
         val cookieHeader = cookies.cookieStore.cookies.joinToString("; ") { "${it.name}=${it.value}" }
         if (cookieHeader.isNotEmpty()) con.setRequestProperty("Cookie", cookieHeader)
+        xSid?.let { con.setRequestProperty("X-SID", it) }
         if (post != null) {
             con.requestMethod = "POST"
             con.doOutput = true
@@ -55,6 +57,7 @@ class NokiaG1425GAdapter : ModemAdapter {
             con.outputStream.use { it.write(cuerpo.toByteArray(Charsets.UTF_8)) }
         }
         val codigo = con.responseCode
+        con.headerFields.entries.firstOrNull { it.key.equals("X-SID", true) }?.value?.firstOrNull()?.let { xSid = it }
         con.headerFields["Set-Cookie"]?.forEach { sc ->
             runCatching { cookies.cookieStore.add(URL(url).toURI(), java.net.HttpCookie.parse(sc).first()) }
         }
@@ -101,8 +104,10 @@ class NokiaG1425GAdapter : ModemAdapter {
         }
         val cookieHeader = cookies.cookieStore.cookies.joinToString("; ") { "${it.name}=${it.value}" }
         if (cookieHeader.isNotEmpty()) con.setRequestProperty("Cookie", cookieHeader)
+        xSid?.let { con.setRequestProperty("X-SID", it) }
         con.outputStream.use { it.write(CryptoLogin.cuerpoForm(cuerpo)) }
         val codigo = con.responseCode
+        con.headerFields.entries.firstOrNull { it.key.equals("X-SID", true) }?.value?.firstOrNull()?.let { xSid = it }
         con.headerFields["Set-Cookie"]?.forEach { sc ->
             runCatching { cookies.cookieStore.add(URL(url).toURI(), java.net.HttpCookie.parse(sc).first()) }
         }
@@ -201,6 +206,7 @@ class NokiaG1425GAdapter : ModemAdapter {
                     if (sid != null) ", X-SID presente" else ", sin X-SID")
                 if (codigo == 299) {
                     ultimoLogin299 = true
+                    xSid = sid
                     decKeyB64 = peticion.decKeyB64
                     decIvB64 = peticion.decIvB64
                     // 0.3.2: 299 + X-SID = sesión abierta, sin sonda
@@ -271,7 +277,7 @@ class NokiaG1425GAdapter : ModemAdapter {
         // Diagnóstico del intento, sanitizado al salir: solo pasos,
         // códigos y nombres de campos; nunca valores ni credenciales.
         diagnostico.add("Reinicio solicitado desde Mantenimiento tras " +
-            "confirmación reforzada en dos pasos de Josué (0.5.2).")
+            "confirmación reforzada en dos pasos de Josué (0.5.3).")
         return try {
             progreso("Abriendo sesión para mantenimiento…")
             val (_, inicio) = pedir("$base/")
@@ -281,6 +287,8 @@ class NokiaG1425GAdapter : ModemAdapter {
             val (codigoForm, pagina) = pedir("$base/reboot.cgi")
             if (codigoForm !in 200..299 || Parser.pareceLogin(pagina))
                 return ResultadoReinicio.Error("El panel no entregó la página de reinicio (HTTP $codigoForm); no se envió nada.", Parser.sanitizarDiagnostico(diagnostico))
+            diagnostico.addAll(Parser.diagnosticoPaginaReinicio(pagina))
+            diagnostico.add("Sesión reinicio: cookies=" + cookies.cookieStore.cookies.map { it.name }.distinct().joinToString(",").ifEmpty { "(ninguna)" } + ", X-SID=" + if (xSid != null) "presente y reenviado" else "ausente")
             progreso("Enviando reinicio (un solo envío)…")
             // Envío exacto de la consola de Josué (0.5.1): sin
             // formulario, POST /reboot.cgi?reboot con cuerpo "data",
@@ -297,7 +305,7 @@ class NokiaG1425GAdapter : ModemAdapter {
                 diagnostico.add("Envío reinicio como AJAX jQuery: " +
                     "Content-Type=application/x-www-form-urlencoded, " +
                     "Accept=*/*, X-Requested-With=XMLHttpRequest, " +
-                    "Referer=/reboot.cgi, Origin del módem, cuerpo " +
+                    "Referer=/reboot.cgi, Origin del módem, X-SID reenviado si existe, cuerpo " +
                     "data (4 bytes), un solo envío.")
                 val (c, respuestaCruda, headers) = pedirCrudo(
                     "$base/reboot.cgi?reboot", "data",

@@ -12,6 +12,15 @@ Josué ese mismo día.
 
 ## Estado real
 
+- **0.5.3 reinicio X-SID + diagnóstico separado:** el diagnóstico de
+  reinicio ya no se sobrescribe con la lectura (slots separados,
+  botón propio en Mantenimiento), el `X-SID` del login se reenvía
+  como cabecera y `reboot.cgi` se captura sanitizado
+  (scripts/marcas/AJAX/estructura). 214 pruebas OK, code 19.
+  Pendiente firmar con el keystore original para publicar release
+  instalable encima y prueba real de Josué. Detalle en
+  `documentacion/version-0-5-3-reinicio-xsid.md`.
+
 - **0.5.2 diagnóstico de la respuesta del reinicio:** Josué probó
   la 0.5.1 y el módem no se reinició: el `POST /reboot.cgi?reboot`
   devolvió HTTP 200 con 113 bytes, sin `msg`, y el panel nunca

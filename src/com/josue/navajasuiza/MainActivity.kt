@@ -331,8 +331,8 @@ class MainActivity : Activity() {
                                 runOnUiThread {
                                     botonReiniciar.isEnabled = true
                                     when (r) {
-                                        is ResultadoReinicio.Ok -> { guardarDiagnostico(r.diagnostico); estadoReinicio.text = "✅ " + r.mensaje }
-                                        is ResultadoReinicio.Error -> { guardarDiagnostico(r.diagnostico); estadoReinicio.text = "⚠️ " + r.mensaje }
+                                        is ResultadoReinicio.Ok -> { guardarDiagnostico(r.diagnostico, tipo="reinicio"); estadoReinicio.text = "✅ " + r.mensaje }
+                                        is ResultadoReinicio.Error -> { guardarDiagnostico(r.diagnostico, tipo="reinicio"); estadoReinicio.text = "⚠️ " + r.mensaje }
                                     }
                                 }
                             }
@@ -345,7 +345,7 @@ class MainActivity : Activity() {
                 "La app captura el formulario real del panel y lo envía una sola vez, " +
                 "solo tras tu confirmación. Luego espera y verifica que el panel vuelva.", suave, 14f),
             botonReiniciar, estadoReinicio,
-            boton("Copiar diagnóstico para Lalo") { copiarDiagnostico() })))
+            boton("Copiar diagnóstico de reinicio para Lalo") { copiarDiagnostico("reinicio") })))
 
         val hist = store.historial()
         if (hist.isNotEmpty()) {
@@ -511,34 +511,41 @@ class MainActivity : Activity() {
 
     /** 0.4.3: último diagnóstico completo, leído de la persistencia
      * cifrada en cada copia (sobrevive cerrar la app y la caché). */
-    private fun cargarDiagnosticoGuardado(): DiagnosticoPersistente.Guardado? {
+    private fun cargarDiagnosticoGuardado(tipo: String = "lectura"):
+            DiagnosticoPersistente.Guardado? {
+        // 0.5.3: slots separados; lectura nunca pisa reinicio.
         val aparte = DiagnosticoPersistente.decodificar(
+            store.leer("cache_diagnostico_$tipo"))
+        if (tipo == "reinicio") return aparte
+        val legado = DiagnosticoPersistente.decodificar(
             store.leer("cache_diagnostico"))
         val cache = CacheLectura.decodificar(store.leer("cache_lectura"))
         val deCache = cache?.takeIf { it.diagnostico.isNotEmpty() }?.let {
             DiagnosticoPersistente.Guardado(it.fechaEpochMs, it.diagnostico)
         }
-        diagnosticoGuardado = DiagnosticoPersistente.masReciente(aparte, deCache)
+        diagnosticoGuardado = DiagnosticoPersistente.masReciente(
+            DiagnosticoPersistente.masReciente(aparte, legado), deCache)
         return diagnosticoGuardado
     }
 
     private fun guardarDiagnostico(lineas: List<String>,
-                                   fechaEpochMs: Long = System.currentTimeMillis()) {
+                                   fechaEpochMs: Long = System.currentTimeMillis(),
+                                   tipo: String = "lectura") {
         val limpias = Parser.sanitizarDiagnostico(lineas)
             .filter { it.isNotBlank() }
         if (limpias.isEmpty()) return
-        store.guardar("cache_diagnostico",
+        store.guardar("cache_diagnostico_$tipo",
             DiagnosticoPersistente.codificar(fechaEpochMs, limpias))
-        diagnosticoGuardado =
+        if (tipo == "lectura") diagnosticoGuardado =
             DiagnosticoPersistente.Guardado(fechaEpochMs, limpias)
     }
 
-    private fun copiarDiagnostico() {
+    private fun copiarDiagnostico(tipo: String = "lectura") {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         // 0.4.3: siempre el último diagnóstico completo persistido,
         // nunca el resumen de una línea de la caché vieja. Encabezado
         // con versión real, fecha de la lectura y líneas reales.
-        val guardado = cargarDiagnosticoGuardado()
+        val guardado = cargarDiagnosticoGuardado(tipo)
         val formato = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "MX"))
         val texto = DiagnosticoPersistente.textoParaCopiar(
             versionInstalada(), formato.format(Date()), guardado,
@@ -557,7 +564,7 @@ class MainActivity : Activity() {
                 }.show()
         } else {
             Toast.makeText(this,
-                "Diagnóstico completo copiado. Pégaselo a Lalo en el chat.",
+                "Diagnóstico de $tipo copiado. Pégaselo a Lalo en el chat.",
                 Toast.LENGTH_LONG).show()
         }
     }
