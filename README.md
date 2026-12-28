@@ -12,14 +12,20 @@ Josué ese mismo día.
 
 ## Estado real
 
-- **0.5.3 reinicio X-SID + diagnóstico separado:** el diagnóstico de
-  reinicio ya no se sobrescribe con la lectura (slots separados,
-  botón propio en Mantenimiento), el `X-SID` del login se reenvía
-  como cabecera y `reboot.cgi` se captura sanitizado
-  (scripts/marcas/AJAX/estructura). 214 pruebas OK, code 19.
-  Pendiente firmar con el keystore original para publicar release
-  instalable encima y prueba real de Josué. Detalle en
-  `documentacion/version-0-5-3-reinicio-xsid.md`.
+- **0.5.3 reinicio integrado (X-SID + jar de cookies):** una sola
+  0.5.3 con ambas correcciones aprobadas por Josué: diagnóstico de
+  reinicio en slot separado con botón propio en Mantenimiento,
+  `X-SID` del login reenviado como cabecera, captura sanitizada de
+  `reboot.cgi` (rama de Richard `7ecf49b`) y jar propio de cookies
+  tal cual (`SesionCookies`, sin re-codificar ni duplicar `sid`),
+  contra el «Bad request for invalid parameter in the coookie» de
+  la 0.5.2. Firmada aquí con el keystore original: certificado
+  SHA-256 `e56ad33a…`, v2/v3, `versionCode=19`,
+  `versionName=0.5.3`, 222 pruebas OK, APK SHA-256 `504731924e67e50a705cfd797f6ae7e54dcd48a0420d5d0fcafa4e4c9ab820fb`.
+  Pendiente: publicar Release v0.5.3 + APK en `releases/` y prueba
+  real de Josué instalando encima de 0.5.2. Detalle en
+  `documentacion/version-0-5-3-reinicio-xsid.md` y
+  `documentacion/version-0-5-3-cookie-sesion.md`.
 
 - **0.5.2 diagnóstico de la respuesta del reinicio:** Josué probó
   la 0.5.1 y el módem no se reinició: el `POST /reboot.cgi?reboot`

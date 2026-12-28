@@ -20,7 +20,7 @@ mkdir -p build/compiled build/classes build/dex
 
 echo "==> Pruebas del parseo"
 "$KOTLINC" src/com/josue/navajasuiza/Models.kt src/com/josue/navajasuiza/Parser.kt \
-  src/com/josue/navajasuiza/Actualizacion.kt src/com/josue/navajasuiza/CryptoLogin.kt src/com/josue/navajasuiza/CacheLectura.kt test/ParserTest.kt \
+  src/com/josue/navajasuiza/Actualizacion.kt src/com/josue/navajasuiza/CryptoLogin.kt src/com/josue/navajasuiza/CacheLectura.kt src/com/josue/navajasuiza/SesionCookies.kt test/ParserTest.kt \
   -include-runtime -d build/parser-test.jar
 java -jar build/parser-test.jar
 

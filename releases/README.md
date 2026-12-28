@@ -1,11 +1,15 @@
 # Releases
 
-Configurar Módem Telmex 0.5.3 — pendiente de firma original:
-diagnóstico de reinicio separado, X-SID reenviado y captura
-sanitizada de reboot.cgi. `versionCode=19`, 214 pruebas OK. APK
-local compilada con certificado distinto por no estar el keystore
-original en este entorno; no publicar hasta firmar con la llave
-original. Detalle en `documentacion/version-0-5-3-reinicio-xsid.md`.
+Configurar Módem Telmex 0.5.3 — reinicio integrado (X-SID +
+diagnóstico separado de Richard y jar de cookies tal cual),
+firmada con el keystore original, certificado SHA-256
+`e56ad33ae4ce83287907c10b237564eead1aee954587eb49194511445a01960e`,
+firma v2/v3, `versionCode=19`, `versionName=0.5.3`, 222 pruebas
+OK, APK SHA-256 `504731924e67e50a705cfd797f6ae7e54dcd48a0420d5d0fcafa4e4c9ab820fb`. Pendiente de publicar en GitHub Release
+v0.5.3 y como binario en esta carpeta; prueba real de Josué
+instalando encima de 0.5.2. Detalle en
+`documentacion/version-0-5-3-reinicio-xsid.md` y
+`documentacion/version-0-5-3-cookie-sesion.md`.
 
 Configurar Módem Telmex 0.5.2 — diagnóstico de la respuesta del
 reinicio: la 0.5.1 devolvió HTTP 200 con 113 bytes, sin `msg`, y el

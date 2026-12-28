@@ -52,3 +52,19 @@ Con APK firmada con la llave original: instalar encima, Mantenimiento
 → Reiniciar (dos confirmaciones) → si no reinicia, «Copiar
 diagnóstico de reinicio» y pegarlo; debe traer POST /reboot.cgi?reboot,
 respuesta, cabeceras, scripts/marcas y X-SID reenviado.
+
+## Integración 0.5.3 (28-dic-2026, aprobada por Josué)
+
+Se integraron ambas correcciones en una sola 0.5.3 sobre la rama
+`feature/version-0-5-3-reinicio-xsid` (`7ecf49b` de Richard):
+X-SID reenviado, diagnóstico de reinicio separado y captura de
+`reboot.cgi`, más el jar de cookies `SesionCookies` tal cual.
+Compilada y firmada en el entorno de Lalo con el keystore
+original: certificado SHA-256
+`e56ad33ae4ce83287907c10b237564eead1aee954587eb49194511445a01960e`
+(el mismo de la 0.5.2), firma v2/v3, `versionCode=19`,
+`versionName=0.5.3` verificados en el binario, **222 pruebas
+locales OK** (`./build.sh`), APK SHA-256 `504731924e67e50a705cfd797f6ae7e54dcd48a0420d5d0fcafa4e4c9ab820fb`.
+Pendiente: Release v0.5.3 + APK en `releases/` y prueba real de
+Josué instalando encima de 0.5.2 y reiniciando desde
+Mantenimiento. — Lalo, Developer

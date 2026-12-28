@@ -836,6 +836,43 @@ fun main() {
     afirmar(Actualizacion.esNueva("v0.5.2", "0.5.1"),
         "0.5.2 nueva sobre 0.5.1")
 
+    // 0.5.3 cookie de sesión: la 0.5.2 recibió «Bad request for
+    // invalid parameter in the coookie.» al reinicio. Jar propio
+    // tal cual: valor exacto, combinadas, sin duplicar sid.
+    val jar = SesionCookies()
+    jar.absorber(listOf("lang=spa; Path=/", "sid=abc123==; Path=/; HttpOnly"))
+    afirmar(jar.cabecera() == "lang=spa; sid=abc123==",
+        "0.5.3 cookies tal cual con = en el valor")
+    jar.absorber(listOf("isAdminLoggedIn=1; Path=/, lsid=xyz789; Path=/"))
+    afirmar(jar.nombres() == listOf("lang", "sid", "isAdminLoggedIn", "lsid"),
+        "0.5.3 cookies combinadas en una cabecera no se pierden")
+    jar.absorber(listOf("sid=nuevo456; Path=/"))
+    afirmar(Regex("(?<![A-Za-z])sid=").findAll(jar.cabecera()!!).count() == 1 &&
+        jar.cabecera()!!.contains("sid=nuevo456") &&
+        !jar.cabecera()!!.contains("abc123"),
+        "0.5.3 sid nuevo reemplaza al viejo sin duplicar")
+    val jarComillas = SesionCookies()
+    jarComillas.absorber(listOf("sid=\"valor con espacios\"; Path=/"))
+    afirmar(jarComillas.cabecera() == "sid=\"valor con espacios\"",
+        "0.5.3 valor entre comillas se conserva exacto")
+    val jarExpira = SesionCookies()
+    jarExpira.absorber(listOf(
+        "sid=viejo; Expires=Wed, 21 Oct 2099 07:28:00 GMT; Path=/",
+        "lang=spa; Path=/"))
+    afirmar(jarExpira.nombres() == listOf("sid", "lang"),
+        "0.5.3 Expires futuro con coma no rompe ni expira")
+    jarExpira.absorber(listOf("sid=; Max-Age=0; Path=/"))
+    afirmar(jarExpira.nombres() == listOf("lang"),
+        "0.5.3 cookie expirada se borra del jar")
+    val resumenJar = jar.resumen()
+    afirmar(resumenJar.contains("sid(8)") && resumenJar.contains("lang(3)") &&
+        !resumenJar.contains("nuevo456") && !resumenJar.contains("spa"),
+        "0.5.3 resumen solo nombres y longitudes, sin valores")
+    jar.limpiar()
+    afirmar(jar.cabecera() == null && jar.resumen() == "(ninguna)",
+        "0.5.3 jar limpio no manda cookies de sesión anterior")
+    afirmar(Actualizacion.esNueva("v0.5.3", "0.5.2"),
+        "0.5.3 nueva sobre 0.5.2")
 
     // 0.5.3 página reinicio sanitizada + slots conceptuales
     val pagina053 = """<script src="js_glb/crypto_page.js"></script>
@@ -855,8 +892,6 @@ fun main() {
     afirmar(!diagPagina053.contains("SIDSECRETO053") &&
         !diagPagina053.contains("TOKSECRETO053"),
         "0.5.3 pagina reinicio sin secretos")
-    afirmar(Actualizacion.esNueva("v0.5.3", "0.5.2"),
-        "0.5.3 nueva sobre 0.5.2")
 
     println("TODAS LAS PRUEBAS PASARON")
 }

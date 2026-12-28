@@ -1,8 +1,6 @@
 package com.josue.navajasuiza
 
 import java.net.ConnectException
-import java.net.CookieManager
-import java.net.CookiePolicy
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
@@ -24,7 +22,13 @@ import java.util.Base64
  */
 class NokiaG1425GAdapter : ModemAdapter {
 
-    private val cookies = CookieManager(null, CookiePolicy.ACCEPT_ALL)
+    // 0.5.3: jar propio tal cual (ver SesionCookies). CookieManager
+    // re-interpretaba valores, perdía cookies combinadas y podía
+    // duplicar sid; el módem contestó «invalid parameter in the
+    // coookie» al reinicio de la 0.5.2.
+    private val cookies = SesionCookies()
+    // 0.5.3 (Richard): X-SID del login reenviado como cabecera.
+    private var xSid: String? = null
     private val diagnostico = mutableListOf<String>()
     var progreso: (String) -> Unit = {}
     @Volatile var cancelado: Boolean = false
@@ -32,7 +36,6 @@ class NokiaG1425GAdapter : ModemAdapter {
     private var ultimoLogin299: Boolean = false
     private var decKeyB64: String? = null
     private var decIvB64: String? = null
-    private var xSid: String? = null
 
     private fun pedir(url: String, post: Map<String, String>? = null,
                       registrar: Boolean = true,
@@ -44,8 +47,7 @@ class NokiaG1425GAdapter : ModemAdapter {
         con.instanceFollowRedirects = true
         con.setRequestProperty("User-Agent", "ConfigurarModemTelmex/${Actualizacion.VERSION_ACTUAL} (solo lectura)")
         con.setRequestProperty("Referer", url.substringBeforeLast("/") + "/")
-        val cookieHeader = cookies.cookieStore.cookies.joinToString("; ") { "${it.name}=${it.value}" }
-        if (cookieHeader.isNotEmpty()) con.setRequestProperty("Cookie", cookieHeader)
+        cookies.cabecera()?.let { con.setRequestProperty("Cookie", it) }
         xSid?.let { con.setRequestProperty("X-SID", it) }
         if (post != null) {
             con.requestMethod = "POST"
@@ -57,17 +59,24 @@ class NokiaG1425GAdapter : ModemAdapter {
             con.outputStream.use { it.write(cuerpo.toByteArray(Charsets.UTF_8)) }
         }
         val codigo = con.responseCode
-        con.headerFields.entries.firstOrNull { it.key.equals("X-SID", true) }?.value?.firstOrNull()?.let { xSid = it }
-        con.headerFields["Set-Cookie"]?.forEach { sc ->
-            runCatching { cookies.cookieStore.add(URL(url).toURI(), java.net.HttpCookie.parse(sc).first()) }
-        }
+        val recibidas = cookies.absorber(
+            con.headerFields.entries.firstOrNull {
+                it.key.equals("Set-Cookie", ignoreCase = true) }?.value)
+        con.headerFields.entries.firstOrNull {
+            it.key.equals("X-SID", true) }?.value?.firstOrNull()?.let { xSid = it }
         val flujo = if (codigo in 200..399) con.inputStream else con.errorStream
         val bytes = flujo?.readBytes() ?: ByteArray(0)
         var texto = String(bytes, Charsets.UTF_8)
         if (texto.contains('�')) texto = String(bytes, Charsets.ISO_8859_1)
         texto = CryptoLogin.descifrarRespuesta(texto, decKeyB64, decIvB64)
-        if (registrar) diagnostico.add(
-            "${if (post == null) "GET" else "POST"} ${url.substringAfter(hostDe(url))} → $codigo (${bytes.size} bytes, ${System.currentTimeMillis()-t0} ms)")
+        if (registrar) {
+            diagnostico.add(
+                "${if (post == null) "GET" else "POST"} ${url.substringAfter(hostDe(url))} → $codigo (${bytes.size} bytes, ${System.currentTimeMillis()-t0} ms)")
+            // Solo nombres y longitudes, nunca valores (0.5.3).
+            if (recibidas != "(ninguna)") diagnostico.add(
+                "Cookies recibidas en ${url.substringAfter(hostDe(url))}: " +
+                    "$recibidas · jar ahora: ${cookies.resumen()}")
+        }
         return codigo to texto
     }
 
@@ -102,18 +111,23 @@ class NokiaG1425GAdapter : ModemAdapter {
             con.setRequestProperty("Origin", "${u.protocol}://${u.host}" +
                 if (u.port > 0) ":${u.port}" else "")
         }
-        val cookieHeader = cookies.cookieStore.cookies.joinToString("; ") { "${it.name}=${it.value}" }
-        if (cookieHeader.isNotEmpty()) con.setRequestProperty("Cookie", cookieHeader)
+        val enviadas = cookies.resumen()
+        cookies.cabecera()?.let { con.setRequestProperty("Cookie", it) }
         xSid?.let { con.setRequestProperty("X-SID", it) }
         con.outputStream.use { it.write(CryptoLogin.cuerpoForm(cuerpo)) }
         val codigo = con.responseCode
-        con.headerFields.entries.firstOrNull { it.key.equals("X-SID", true) }?.value?.firstOrNull()?.let { xSid = it }
-        con.headerFields["Set-Cookie"]?.forEach { sc ->
-            runCatching { cookies.cookieStore.add(URL(url).toURI(), java.net.HttpCookie.parse(sc).first()) }
-        }
+        val recibidas = cookies.absorber(
+            con.headerFields.entries.firstOrNull {
+                it.key.equals("Set-Cookie", ignoreCase = true) }?.value)
+        con.headerFields.entries.firstOrNull {
+            it.key.equals("X-SID", true) }?.value?.firstOrNull()?.let { xSid = it }
         val flujo = if (codigo in 200..399) con.inputStream else con.errorStream
         val bytes = flujo?.readBytes() ?: ByteArray(0)
         diagnostico.add("POST ${url.substringAfter(hostDe(url))} → $codigo (${bytes.size} bytes)")
+        // Solo nombres y longitudes, nunca valores (0.5.3).
+        diagnostico.add("Cookies enviadas en POST " +
+            "${url.substringAfter(hostDe(url))}: $enviadas · " +
+            "recibidas: $recibidas · jar ahora: ${cookies.resumen()}")
         return Triple(codigo, String(bytes, Charsets.UTF_8), con.headerFields)
     }
 
@@ -202,11 +216,11 @@ class NokiaG1425GAdapter : ModemAdapter {
                 val sid = headers.entries.firstOrNull {
                     it.key.equals("X-SID", ignoreCase = true)
                 }?.value?.firstOrNull()
+                if (sid != null) xSid = sid
                 diagnostico.add("Respuesta login cifrado: HTTP $codigo" +
                     if (sid != null) ", X-SID presente" else ", sin X-SID")
                 if (codigo == 299) {
                     ultimoLogin299 = true
-                    xSid = sid
                     decKeyB64 = peticion.decKeyB64
                     decIvB64 = peticion.decIvB64
                     // 0.3.2: 299 + X-SID = sesión abierta, sin sonda
@@ -238,9 +252,7 @@ class NokiaG1425GAdapter : ModemAdapter {
                 if (c2 in 200..299 && !Parser.pareceLogin(sonda)) return true
             }
         }
-        val nombresCookies = cookies.cookieStore.cookies.map { it.name }.distinct()
-        diagnostico.add("Cookies tras intentos: " +
-            if (nombresCookies.isEmpty()) "(ninguna)" else nombresCookies.joinToString(", "))
+        diagnostico.add("Cookies tras intentos: ${cookies.resumen()}")
 
         // Diagnóstico ampliado solo cuando el login falla: código del panel
         // para descifrar el protocolo exacto. Sin contraseñas ni tokens:
@@ -274,6 +286,8 @@ class NokiaG1425GAdapter : ModemAdapter {
      */
     fun reiniciar(host: String, usuario: String, contrasena: String): ResultadoReinicio {
         val base = "http://$host"
+        // Sesión limpia: ninguna cookie de intentos anteriores.
+        cookies.limpiar(); xSid = null
         // Diagnóstico del intento, sanitizado al salir: solo pasos,
         // códigos y nombres de campos; nunca valores ni credenciales.
         diagnostico.add("Reinicio solicitado desde Mantenimiento tras " +
@@ -288,7 +302,9 @@ class NokiaG1425GAdapter : ModemAdapter {
             if (codigoForm !in 200..299 || Parser.pareceLogin(pagina))
                 return ResultadoReinicio.Error("El panel no entregó la página de reinicio (HTTP $codigoForm); no se envió nada.", Parser.sanitizarDiagnostico(diagnostico))
             diagnostico.addAll(Parser.diagnosticoPaginaReinicio(pagina))
-            diagnostico.add("Sesión reinicio: cookies=" + cookies.cookieStore.cookies.map { it.name }.distinct().joinToString(",").ifEmpty { "(ninguna)" } + ", X-SID=" + if (xSid != null) "presente y reenviado" else "ausente")
+            diagnostico.add("Sesión reinicio: cookies=" +
+                cookies.nombres().joinToString(",").ifEmpty { "(ninguna)" } +
+                ", X-SID=" + if (xSid != null) "presente y reenviado" else "ausente")
             progreso("Enviando reinicio (un solo envío)…")
             // Envío exacto de la consola de Josué (0.5.1): sin
             // formulario, POST /reboot.cgi?reboot con cuerpo "data",
@@ -377,6 +393,8 @@ class NokiaG1425GAdapter : ModemAdapter {
 
     override fun leer(host: String, usuario: String, contrasena: String): Resultado {
         val base = "http://$host"
+        // Sesión limpia: ninguna cookie de lecturas anteriores.
+        cookies.limpiar(); xSid = null
         try {
             progreso("1/4 Abriendo la página del módem…")
             val (_, inicio) = pedir("$base/")
@@ -488,6 +506,7 @@ class NokiaG1425GAdapter : ModemAdapter {
             // Sesión expirada a mitad de camino: reautenticar una vez
             if (paginas.isNotEmpty() && Parser.debeReautenticar(paginas.values)) {
                 diagnostico.add("Sesión expirada o sin datos: reautenticando…")
+                cookies.limpiar(); xSid = null
                 val (_, login2) = pedir("$base/")
                 if (autenticar(base, usuario, contrasena, login2)) {
                     paginas = descargar(rutasPrioritarias)
